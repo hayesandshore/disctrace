@@ -1,6 +1,8 @@
 // Decides what the pod panel says and which buttons it shows, from the
 // client's state. Pure: no DOM, so the rules can be tested directly.
 
+import { MIN_TUNING_THROWS } from "./flight.js";
+
 const number = (value, digits = 0) =>
   value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
@@ -222,4 +224,21 @@ export function flightStats(flight) {
       ? { name: "Time in air", value: seconds, small: "release to landing" }
       : { name: "Time in air", value: `Over ${seconds}`, small: cutShort },
   ];
+}
+
+/** What the throw page says beside the measured-distance box. */
+export function measuredNote({ estimateM, measuredFt }) {
+  if (measuredFt === null || measuredFt === undefined) return "Type the tape or GPS distance to check the estimate and tune it.";
+  if (estimateM === null) return "";
+  const gap = Math.round(estimateM * FEET_PER_M - measuredFt);
+  if (gap === 0) return "The estimate matches.";
+  return `The estimate is ${whole(Math.abs(gap))} ft ${gap < 0 ? "short" : "over"}.`;
+}
+
+/** Whether distance and speed are using the page's own tuning. `measured` is
+ *  how many saved throws have a measured distance the tuning can use. */
+export function tuningNote({ measured, tuned }) {
+  if (tuned) return `Distance and speed are tuned to ${measured} measured throws.`;
+  return `Distance and speed use the built-in constant. They tune themselves once ${MIN_TUNING_THROWS} throws have a measured distance `
+    + `(${measured || "none"} so far).`;
 }

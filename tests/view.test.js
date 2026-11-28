@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { podView, flightStats } from "../js/view.js";
+import { podView, flightStats, measuredNote, tuningNote } from "../js/view.js";
 
 const base = {
   link: "connected", pod: "IDLE", summary: null, saved: false, firmware: "1.1", info: null,
@@ -254,4 +254,28 @@ test("a recording with no throw in it shows one line saying so", () => {
   assert.equal(stats[0].name, "Throw");
   assert.equal(stats[0].value, "None found");
   assert.match(stats[0].small, /recording/);
+});
+
+// Measured distance -----------------------------------------------------------------------
+
+test("a measured throw says how far off the estimate was, in feet", () => {
+  assert.equal(measuredNote({ estimateM: 14.6, measuredFt: 60 }), "The estimate is 12 ft short.");
+  assert.equal(measuredNote({ estimateM: 31.4, measuredFt: 97 }), "The estimate is 6 ft over.");
+  assert.equal(measuredNote({ estimateM: 38.7, measuredFt: 127 }), "The estimate matches.");
+});
+
+test("a throw with no measured distance asks for one", () => {
+  assert.match(measuredNote({ estimateM: 38.7, measuredFt: null }), /tape or GPS/);
+});
+
+test("a measured throw with no estimate to compare says nothing about the gap", () => {
+  assert.equal(measuredNote({ estimateM: null, measuredFt: 80 }), "");
+});
+
+test("the tuning note says whether the page is tuned, and how many throws that takes", () => {
+  assert.equal(tuningNote({ measured: 5, tuned: true }), "Distance and speed are tuned to 5 measured throws.");
+  assert.match(tuningNote({ measured: 1, tuned: false }), /built-in constant/);
+  assert.match(tuningNote({ measured: 1, tuned: false }), /3 throws/);
+  assert.match(tuningNote({ measured: 1, tuned: false }), /1 so far/);
+  assert.match(tuningNote({ measured: 0, tuned: false }), /none so far/);
 });

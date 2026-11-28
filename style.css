@@ -203,6 +203,7 @@ input.throw-label:hover { border-color: var(--axis); }
 
 .flight-stats dd { font-size: 24px; }
 .flight-note { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 12px; font-size: 14px; }
+.flight-note input { width: 5.5em; font-variant-numeric: tabular-nums; }
 .radius { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 16px; font-size: 14px; }
 .radius input { width: 5.5em; font-variant-numeric: tabular-nums; }
 .radius-note { flex-basis: 100%; color: var(--ink-2); max-width: 78ch; }
