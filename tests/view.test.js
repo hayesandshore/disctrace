@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { podView, flightStats, measuredNote, tuningNote } from "../js/view.js";
+import { podView, flightStats, measuredNote, tuningNote, historyLine, triggerNote } from "../js/view.js";
 
 const base = {
   link: "connected", pod: "IDLE", summary: null, saved: false, firmware: "1.1", info: null,
@@ -202,13 +202,15 @@ const flight = {
   found: true, complete: true, releaseS: 0.12, landS: 2.97, flightS: 2.85, spinSign: 1,
   spinReleaseRpm: 681.2, spinLandRpm: 624.4, radius: null, liftG: -0.41, inverted: false, type: "backhand",
   dragIntegral: 1.34, distanceM: 38.46, releaseSpeedMps: 16.8, speedMps: [],
+  wobble: { releaseDps: 419, releaseDeg: 2.9, landDps: 17, settleS: 0.6 },
+  landing: { peakG: 22.46, restS: 1.1, face: "up" },
 };
 const row = (stats, name) => stats.find((stat) => stat.name === name);
 
 test("a complete throw shows its type, distance in feet, speed, spin and time in air", () => {
   const stats = flightStats(flight);
   assert.deepEqual(stats.map((stat) => stat.name),
-    ["Throw type", "Estimated distance", "Speed at release", "Spin at release", "Time in air"]);
+    ["Throw type", "Estimated distance", "Speed at release", "Spin at release", "Time in air", "Wobble at release", "Landing"]);
   assert.equal(row(stats, "Throw type").value, "Backhand");
   assert.equal(row(stats, "Estimated distance").value, "126 ft");
   assert.match(row(stats, "Estimated distance").small, /38 m/);
@@ -278,4 +280,53 @@ test("the tuning note says whether the page is tuned, and how many throws that t
   assert.match(tuningNote({ measured: 1, tuned: false }), /3 throws/);
   assert.match(tuningNote({ measured: 1, tuned: false }), /1 so far/);
   assert.match(tuningNote({ measured: 0, tuned: false }), /none so far/);
+});
+
+// Wobble and landing ---------------------------------------------------------------------
+
+test("wobble shows as a tilt in whole degrees, with when it settled", () => {
+  const stat = row(flightStats(flight), "Wobble at release");
+  assert.equal(stat.value, "3°");
+  assert.equal(stat.small, "settled after 0.6 s");
+});
+
+test("wobble wording covers a clean release, a whole-flight wobble and a recording cut short", () => {
+  const wobble = (change, extra = {}) => row(flightStats({ ...flight, ...extra, wobble: { ...flight.wobble, ...change } }), "Wobble at release");
+  assert.equal(wobble({ releaseDeg: 0.4, settleS: 0.1 }).value, "Under 1°");
+  assert.equal(wobble({ releaseDeg: 0.4, settleS: 0.1 }).small, "clean off the hand");
+  assert.equal(wobble({ releaseDeg: 5.3, settleS: null }).small, "wobbled for the whole flight");
+  assert.match(wobble({ settleS: null }, { complete: false, landing: null }).small, /recording ended/);
+  assert.equal(wobble({ releaseDeg: null }).value, "Not read");
+});
+
+test("landing shows the hardest knock, and how and when the disc came to rest", () => {
+  const stat = row(flightStats(flight), "Landing");
+  assert.equal(stat.value, "22.5 g");
+  assert.equal(stat.small, "came to rest right side up after 1.1 s");
+  const land = (landing) => row(flightStats({ ...flight, landing: { ...flight.landing, ...landing } }), "Landing").small;
+  assert.equal(land({ face: "down", restS: 1.79 }), "came to rest upside down after 1.8 s");
+  assert.equal(land({ face: "edge", restS: 0.5 }), "came to rest on its edge after 0.5 s");
+  assert.equal(land({ face: null, restS: null }), "still moving when the recording ended");
+});
+
+test("a recording that ended before the landing has no landing line", () => {
+  const stats = flightStats({ ...flight, complete: false, spinLandRpm: null, landing: null });
+  assert.equal(row(stats, "Landing"), undefined);
+});
+
+// Saved-throws list and the late-trigger warning ----------------------------------------
+
+test("the saved-throws list sums a throw up in one line", () => {
+  assert.equal(historyLine(flight), "Backhand, 126 ft, 38 mph");
+  assert.equal(historyLine({ ...flight, type: "overhand" }), "Overhead, 126 ft, 38 mph");
+  assert.equal(historyLine({ ...flight, complete: false }), "Backhand, at least 126 ft, 38 mph");
+  assert.equal(historyLine({ ...flight, distanceM: null, releaseSpeedMps: null }), "Backhand");
+  assert.equal(historyLine({ found: false }), "No throw found");
+});
+
+test("a throw that came long after the trigger gets a warning, a prompt one does not", () => {
+  assert.equal(triggerNote({ ...flight, releaseS: 2.5 }),
+    "The recording started 2.5 s before the throw, so something set the pod off early.");
+  assert.equal(triggerNote(flight), null);
+  assert.equal(triggerNote({ found: false }), null);
 });
