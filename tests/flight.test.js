@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import { G, DEFAULT_OFFSET_G } from "../js/metrics.js";
-import { parseCapturedText } from "../js/protocol.js";
+import { HEADER_9, parseCapturedText } from "../js/protocol.js";
+import { simulateCapture } from "../js/transport-sim.js";
 import { analyseFlight, DEFAULT_DRAG_CONSTANT } from "../js/flight.js";
 
 const RAD_PER_RPM = Math.PI / 30;
@@ -272,4 +273,29 @@ test("field throw 4 cut off before its landing is incomplete, with a shorter dis
   assert.equal(cut.complete, false);
   assert.equal(cut.type, "backhand");
   assert.ok(cut.distanceM < analyseFlight(fieldRows(4), { radiusMm: 26.8 }).distanceM);
+});
+
+// The simulated pod --------------------------------------------------------------------
+// "Use simulated pod" has to show the same kind of result a real throw does.
+
+const simRows = (kind, options = {}) => parseCapturedText(
+  [HEADER_9, ...simulateCapture(kind, { windowMs: 5000, columns: 9, trueRadiusMm: 26.8, ...options }).rows, "END"].join("\n"),
+).rows;
+
+test("the simulated pod's throw reads as a complete backhand with a believable distance", () => {
+  const flight = analyseFlight(simRows("throw"), { radiusMm: 26.8 });
+  assert.equal(flight.found, true);
+  assert.equal(flight.complete, true);
+  assert.equal(flight.type, "backhand");
+  within(flight.flightS, 3.48, 0.04, "flight time");
+  within(flight.spinReleaseRpm, 1127, 23, "spin at release");
+  assert.ok(flight.distanceM > 30 && flight.distanceM < 90, `distance ${flight.distanceM} m`);
+});
+
+test("the simulated pod's gyro stops where the real one does, so no sensor distance is offered from a fast throw", () => {
+  assert.equal(analyseFlight(simRows("throw"), { radiusMm: 26.8 }).radius, null);
+});
+
+test("the simulated pod's hand spin is not called a throw", () => {
+  assert.equal(analyseFlight(simRows("handspin"), { radiusMm: 26.8 }).found, false);
 });
