@@ -178,7 +178,10 @@ input[type="file"] { max-width: 100%; font-size: 14px; }
 .history-item:hover { background: var(--plane); }
 .history-item[aria-current="true"] { background: var(--plane); box-shadow: inset 3px 0 0 var(--band); }
 .history-label { display: block; font-weight: 600; }
+.history-flight { display: block; font-size: 14px; }
+.history-flight:empty { display: none; }
 .history-meta { display: block; color: var(--ink-2); font-size: 13px; }
+#trigger-note { margin-top: 12px; }
 .history-empty { padding: 12px 0; color: var(--ink-2); font-size: 14px; }
 
 /* Throw page ---------------------------------------------------------------- */

@@ -73,6 +73,10 @@ When a capture holds a throw, the throw page shows five more numbers above the c
 - **Speed at release.** The same drag reading, about 0.4 seconds after the disc leaves the hand, with the same constant. It has not been checked against a radar gun. Late in a high, floating throw the drag in the disc's plane fades and the speed reads low.
 - **Spin at release.** From the accelerometer, a moment after the disc leaves the hand. The gyro stops at 317 RPM; this reading does not. The sensor's own ceiling of 200 g is reached at about 2,580 RPM.
 - **Time in air.** Release to the first hard knock.
+- **Wobble at release.** How far the disc is tilted off its spin axis just after it leaves the hand, in degrees, from the off-axis turning the gyro reads. The steady part of that reading is only the board sitting about 3° off the axis, and is taken out. Beside it is how long the wobble took to settle. The angle assumes a flat, even disc, so read it as a guide.
+- **Landing.** The hardest knock in the first tenth of a second, how long the disc kept moving, and which way up it stopped.
+
+If the throw came more than a second after the recording started, a line under the numbers says so: something other than the throw set the pod off. The saved-throws list shows each throw's type, distance and speed.
 
 **Measured distance.** Each throw has a box for the distance measured by tape or GPS, in feet. It is saved with the throw and the page says how far off its estimate was. Once three throws have one, the page stops using the built-in constant and tunes its own: each measured throw gives a constant, and the middle one is used, so a mistyped number does little harm. Speed uses the same constant. All measured throws are treated as one disc, so start again after moving the pod to a different disc by clearing the old boxes.
 

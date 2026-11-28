@@ -33,6 +33,12 @@ const INVERTED_LIFT_G = 0.25;
 const DRAG_WINDOW_MS = 600;
 const DRAG_STEP_MS = 200;
 const DRAG_SEARCH_HZ = 0.05;
+// Wobble counts as settled below this off-axis turning rate, in degrees a second.
+const WOBBLE_SETTLED_DPS = 100;
+// The disc is at rest once the gyro has stayed this quiet for this long.
+const REST_RAD_S = 0.15;
+const REST_HOLD_MS = 300;
+const DEG_PER_RAD = 180 / Math.PI;
 
 const mean = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
 
@@ -202,6 +208,61 @@ function dragIntegral(points, fromMs, toMs) {
   return total / 1000;
 }
 
+/** Off-axis turning over a stretch of flight, in degrees a second (RMS). The
+ *  steady part of gyro x and y is only the board sitting a few degrees off the
+ *  spin axis, so it is taken out first. Null for too short a stretch. */
+function wobbleDps(rows) {
+  if (rows.length < 5) return null;
+  const meanX = mean(rows.map((row) => row.gx));
+  const meanY = mean(rows.map((row) => row.gy));
+  return Math.sqrt(mean(rows.map((row) => (row.gx - meanX) ** 2 + (row.gy - meanY) ** 2))) * DEG_PER_RAD;
+}
+
+/** How much the disc wobbled: just after release, just before landing, and
+ *  how long after release it took to settle (null if it never did).
+ *  `releaseDeg` is the tilt that wobble amounts to, for a flat disc, which
+ *  turns off-axis at w_t when tilted by atan(w_t / 2 w_s) from its spin axis. */
+function wobbleThroughFlight(rows, releaseMs, landMs, complete, spinReleaseRpm) {
+  const releaseDps = wobbleDps(between(rows, releaseMs + 100, releaseMs + 500));
+  let settleS = null;
+  for (let start = releaseMs + 100; start + 200 <= landMs - 50 && settleS === null; start += 100) {
+    const dps = wobbleDps(between(rows, start, start + 200));
+    if (dps !== null && dps < WOBBLE_SETTLED_DPS) settleS = (start - releaseMs) / 1000;
+  }
+  return {
+    releaseDps,
+    releaseDeg: releaseDps === null || !spinReleaseRpm ? null
+      : Math.atan(releaseDps / DEG_PER_RAD / ((2 * spinReleaseRpm) / RPM_PER_RAD_S)) * DEG_PER_RAD,
+    landDps: complete ? wobbleDps(between(rows, landMs - 600, landMs - 100)) : null,
+    settleS,
+  };
+}
+
+/** The landing: the hardest knock in its first tenth of a second, how long
+ *  the disc kept moving, and which way up it ended ("up" as it flies, "down"
+ *  flipped, "edge" neither). `restS` and `face` are null when the recording
+ *  ended with the disc still moving. */
+function landingDetails(rows, land, offset) {
+  const landMs = rows[land].t;
+  let peakG = 0;
+  for (let i = land; i < rows.length && rows[i].t <= landMs + 100; i++) {
+    peakG = Math.max(peakG, Math.hypot(rows[i].ax, rows[i].ay, rows[i].az));
+  }
+  let quietFrom = -1;
+  for (let i = land; i < rows.length; i++) {
+    if (Math.hypot(rows[i].gx, rows[i].gy, rows[i].gz) >= REST_RAD_S) {
+      quietFrom = -1;
+      continue;
+    }
+    if (quietFrom < 0) quietFrom = i;
+    if (rows[i].t - rows[quietFrom].t >= REST_HOLD_MS) {
+      const z = mean(rows.slice(quietFrom, i + 1).map((row) => row.az)) - offset.az;
+      return { peakG, restS: (rows[quietFrom].t - landMs) / 1000, face: z < -0.5 ? "up" : z > 0.5 ? "down" : "edge" };
+    }
+  }
+  return { peakG, restS: null, face: null };
+}
+
 /** Airspeed at a moment of the flight, from { ms, mps } readings at the window
  *  centres: straight lines between them, held level out to the release and the
  *  landing, and null outside the flight. The same shape `dragIntegral` adds up,
@@ -251,6 +312,7 @@ export function analyseFlight(rows, {
   const integral = dragIntegral(drag, releaseMs, landMs);
   const speed = drag.map((point) => ({ ms: point.ms, mps: dragConstant * Math.sqrt(point.dragG) }));
 
+  const spinReleaseRpm = spinAt(releaseMs + 150, releaseMs + 450);
   return {
     found: true,
     complete: span.complete,
@@ -258,7 +320,7 @@ export function analyseFlight(rows, {
     landS: landMs / 1000,
     flightS: flightMs / 1000,
     spinSign,
-    spinReleaseRpm: spinAt(releaseMs + 150, releaseMs + 450),
+    spinReleaseRpm,
     spinLandRpm: span.complete ? spinAt(landMs - 350, landMs - 50) : null,
     radius: radiusFromFlight(rows, offset, releaseMs + 450, landMs - 50),
     liftG,
@@ -268,6 +330,8 @@ export function analyseFlight(rows, {
     distanceM: integral === null ? null : dragConstant * integral,
     releaseSpeedMps: speed.length ? speed[0].mps : null,
     speedMps: rows.map((row) => speedAt(speed, row.t, releaseMs, landMs)),
+    wobble: wobbleThroughFlight(rows, releaseMs, landMs, span.complete, spinReleaseRpm),
+    landing: span.complete ? landingDetails(rows, span.land, offset) : null,
   };
 }
 

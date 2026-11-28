@@ -12,7 +12,7 @@ import { exportedCsv, parseCapturedText } from "./protocol.js";
 import { analyse, DEFAULT_RADIUS_MM } from "./metrics.js";
 import { analyseFlight, tuneDragConstant, DEFAULT_DRAG_CONSTANT } from "./flight.js";
 import { lineChart, chartGroup } from "./chart.js";
-import { podView, flightStats, measuredNote, tuningNote } from "./view.js";
+import { podView, flightStats, measuredNote, tuningNote, historyLine, triggerNote } from "./view.js";
 import { ConsoleLog, SITE_VERSION, describeTrace, environmentLines, hintFor, stateChanges } from "./diagnostics.js";
 
 const params = new URLSearchParams(location.search);
@@ -554,6 +554,25 @@ async function loadHistory() {
   renderHistory();
 }
 
+// One-line summaries for the saved-throws list, by throw id. A summary is kept
+// until a setting it depends on changes, so the list does not re-read every
+// capture each time it is drawn.
+const summaries = new Map();
+
+function summaryFor(record, dragConstant) {
+  const key = `${ui.handedness}|${dragConstant}|${ui.radiusMm}`;
+  const kept = summaries.get(record.id);
+  if (kept?.key === key) return kept.text;
+  let text = "";
+  try {
+    text = historyLine(analyseFlight(parseCapturedText(record.csv).rows, {
+      radiusMm: ui.radiusMm, handedness: ui.handedness, dragConstant,
+    }));
+  } catch { /* a capture that cannot be read gets no summary */ }
+  summaries.set(record.id, { key, text });
+  return text;
+}
+
 function renderHistory() {
   const note = $("#history-note");
   note.hidden = store.persistent;
@@ -563,11 +582,13 @@ function renderHistory() {
     list.replaceChildren(el("li", { class: "history-empty", text: "No saved throws yet. Download one from the pod, or import a capture." }));
     return;
   }
+  const dragConstant = tuneDragConstant(tuningSamples()) ?? DEFAULT_DRAG_CONSTANT;
   list.replaceChildren(...ui.throws.map((record) => el("li", {}, el("button", {
     type: "button", class: "history-item", "aria-current": ui.open?.record.id === record.id ? "true" : false,
     onclick: () => openThrow(record.id, true),
   },
   el("span", { class: "history-label", text: record.label }),
+  el("span", { class: "history-flight", text: summaryFor(record, dragConstant) }),
   el("span", { class: "history-meta", text: `${when(record.savedAt)}, ${fmt(record.samples)} samples, ${record.source}` })))));
 }
 
@@ -653,6 +674,7 @@ async function setMeasured(record, text) {
   // Anything else is not a distance: drawing the page again puts the old value back.
   await store.put(record);
   renderThrow();
+  renderHistory();
 }
 
 function renderThrow() {
@@ -716,6 +738,8 @@ function renderThrow() {
   const flightBlock = flight
     ? el("dl", { class: "stats flight-stats" }, ...flightStats(flight).map((item) => stat(item.name, item.value, item.small)))
     : null;
+  const early = flight ? triggerNote(flight) : null;
+  const triggerWarning = early ? el("p", { class: "problem", id: "trigger-note", text: early }) : null;
   let flightNote = null;
   if (flight?.found) {
     const hand = el("select", { id: "handedness", onchange: (event) => setHandedness(event.target.value) },
@@ -791,7 +815,7 @@ function renderThrow() {
 
   // replaceChildren would print a missing block as the word "null".
   main.replaceChildren(...[el("div", { class: "throw-head" }, label, actions),
-    el("p", { class: "throw-meta", text: meta }), flightBlock, flightNote, stats, radius, charts, table]
+    el("p", { class: "throw-meta", text: meta }), flightBlock, triggerWarning, flightNote, stats, radius, charts, table]
     .filter((part) => part != null));
 
   const { series } = result;
@@ -834,6 +858,7 @@ function setHandedness(value) {
   ui.handedness = value === "left" ? "left" : "right";
   saveHandedness(ui.handedness);
   renderThrow();
+  renderHistory();
 }
 
 function setRadius(value) {
@@ -841,6 +866,7 @@ function setRadius(value) {
   ui.radiusMm = Math.round(value * 10) / 10;
   saveRadius(ui.radiusMm);
   renderThrow();
+  renderHistory();
 }
 
 function dataTable(record) {

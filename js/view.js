@@ -184,6 +184,28 @@ const TYPE = {
   overhand: { value: "Overhead", small: "the disc flew upside down" },
 };
 
+const FACE = { up: "right side up", down: "upside down", edge: "on its edge" };
+
+// Wobble as the tilt it amounts to, and how long it lasted.
+function wobbleStat(flight) {
+  const { releaseDeg, settleS } = flight.wobble;
+  let value = "Not read";
+  if (releaseDeg !== null) value = releaseDeg < 1 ? "Under 1°" : `${whole(releaseDeg)}°`;
+  let small;
+  if (settleS === null) small = flight.complete ? "wobbled for the whole flight" : "had not settled when the recording ended";
+  else small = settleS <= 0.2 ? "clean off the hand" : `settled after ${settleS.toFixed(1)} s`;
+  return { name: "Wobble at release", value, small };
+}
+
+function landingStat(landing) {
+  return {
+    name: "Landing",
+    value: `${landing.peakG.toFixed(1)} g`,
+    small: landing.restS === null ? "still moving when the recording ended"
+      : `came to rest ${FACE[landing.face]} after ${landing.restS.toFixed(1)} s`,
+  };
+}
+
 /** The flight numbers on the throw page, from flight.js's result: a list of
  *  { name, value, small }. Everything here is an estimate from the sensor, and
  *  a recording that ended early only gives lower bounds. */
@@ -223,6 +245,8 @@ export function flightStats(flight) {
     flight.complete
       ? { name: "Time in air", value: seconds, small: "release to landing" }
       : { name: "Time in air", value: `Over ${seconds}`, small: cutShort },
+    wobbleStat(flight),
+    ...(flight.landing ? [landingStat(flight.landing)] : []),
   ];
 }
 
@@ -241,4 +265,23 @@ export function tuningNote({ measured, tuned }) {
   if (tuned) return `Distance and speed are tuned to ${measured} measured throws.`;
   return `Distance and speed use the built-in constant. They tune themselves once ${MIN_TUNING_THROWS} throws have a measured distance `
     + `(${measured || "none"} so far).`;
+}
+
+/** One line for a throw in the saved-throws list. */
+export function historyLine(flight) {
+  if (!flight.found) return "No throw found";
+  const parts = [TYPE[flight.type].value];
+  if (flight.distanceM !== null) {
+    const feet = `${whole(flight.distanceM * FEET_PER_M)} ft`;
+    parts.push(flight.complete ? feet : `at least ${feet}`);
+  }
+  if (flight.releaseSpeedMps !== null) parts.push(`${whole(flight.releaseSpeedMps * MPH_PER_MPS)} mph`);
+  return parts.join(", ");
+}
+
+/** A warning when the throw came long after the recording started: the pod
+ *  was set off by something else, and a later throw could be cut off or missed. */
+export function triggerNote(flight) {
+  if (!flight.found || flight.releaseS < 1) return null;
+  return `The recording started ${flight.releaseS.toFixed(1)} s before the throw, so something set the pod off early.`;
 }
