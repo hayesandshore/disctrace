@@ -1,0 +1,247 @@
+// The throw inside a capture: when the disc left the hand, when it landed, and
+// what it did in between. Pure functions, no Bluetooth and no DOM.
+
+import { G, DEFAULT_OFFSET_G } from "./metrics.js";
+
+/** Metres per second of airspeed per square root of a g of air drag. Fitted to
+ *  the five throws of 27 Nov 2026 (60 to 127 ft by phone GPS), so it belongs to
+ *  the Prototype 1 pod on that one disc. Another disc needs its own. */
+export const DEFAULT_DRAG_CONSTANT = 28.7;
+
+const RPM_PER_RAD_S = 30 / Math.PI;
+
+// What counts as a throw: a hard in-plane push that leaves the disc spinning.
+const MIN_PUSH_G = 5;
+const MIN_SPIN_RAD_S = 100 / RPM_PER_RAD_S;
+const SPIN_HOLD_MS = 500;
+const MIN_FLIGHT_MS = 400;
+// What counts as a landing: a sudden change in the reading, well after release.
+const LANDING_JUMP_G = 4;
+const LANDING_Z_G = 5;
+// The raw gyro reading stops at 40.03 rad/s (382 RPM). Below this it is still
+// tracking the spin, even though the firmware flags everything above 317 RPM.
+const GYRO_CEILING_RAD_S = 39.9;
+const RADIUS_WINDOW_MS = 300;
+// Mean z reading in mid-flight, offset removed, above which the disc is flying
+// upside down. Flat throws on 27 Nov read -0.5 to -0.8 g, the overhand +1.1 g.
+const INVERTED_LIFT_G = 0.25;
+// Reading air drag: 0.6 s windows every 0.2 s, searched in 0.05 Hz steps.
+const DRAG_WINDOW_MS = 600;
+const DRAG_STEP_MS = 200;
+const DRAG_SEARCH_HZ = 0.05;
+
+const mean = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
+
+/** Index of the first row at or after a time, searching from `from`. */
+function indexAt(rows, ms, from = 0) {
+  let i = from;
+  while (i < rows.length && rows[i].t < ms) i += 1;
+  return i;
+}
+
+/** Where the flight is in the rows: { release, land, complete, level }, or
+ *  null when the capture holds no throw. `land` is the last row when the
+ *  recording ended first. `level` is the steady in-plane pull early in flight. */
+function findFlight(rows, offset) {
+  const count = rows.length;
+  if (count < 10) return null;
+  const lastMs = rows[count - 1].t;
+  const pull = rows.map((row) => Math.hypot(row.ax - offset.ax, row.ay - offset.ay));
+  const size = rows.map((row) => Math.hypot(row.ax, row.ay, row.az));
+
+  // The throw: the hardest push that is followed by half a second of spin.
+  let peak = -1;
+  for (let i = 0; i < count; i++) {
+    if (peak >= 0 && rows[i].t - rows[peak].t > 200) break;
+    if (pull[i] < MIN_PUSH_G) continue;
+    const from = rows[i].t + 50;
+    if (from + SPIN_HOLD_MS > lastMs) break;
+    const start = indexAt(rows, from, i);
+    const end = indexAt(rows, from + SPIN_HOLD_MS, start);
+    let spinning = true;
+    for (let k = start; k < end && spinning; k++) spinning = Math.abs(rows[k].gz) >= MIN_SPIN_RAD_S;
+    if (spinning && (peak < 0 || pull[i] > pull[peak])) peak = i;
+  }
+  if (peak < 0) return null;
+
+  // Release: the push has fallen back to the steady pull of the spin alone.
+  const peakMs = rows[peak].t;
+  const level = mean(pull.slice(indexAt(rows, peakMs + 300, peak), indexAt(rows, peakMs + 600, peak)));
+  let release = indexAt(rows, peakMs + 50, peak);
+  for (let i = peak; i < count && rows[i].t <= peakMs + 300; i++) {
+    if (pull[i] < 1.25 * level) {
+      release = i;
+      break;
+    }
+  }
+
+  // Landing: the first hard knock at least half a second into the flight.
+  const releaseMs = rows[release].t;
+  const steadyZ = mean(rows.slice(indexAt(rows, releaseMs + 200, release), indexAt(rows, releaseMs + 600, release))
+    .map((row) => row.az));
+  const jump = Math.max(LANDING_JUMP_G, 0.3 * level);
+  let land = count - 1;
+  let complete = false;
+  for (let i = Math.max(1, indexAt(rows, releaseMs + 500, release)); i < count; i++) {
+    if (Math.abs(size[i] - size[i - 1]) > jump || Math.abs(rows[i].az - steadyZ) > LANDING_Z_G) {
+      land = i;
+      complete = true;
+      break;
+    }
+  }
+  if (rows[land].t - releaseMs < MIN_FLIGHT_MS) return null;
+  return { release, land, complete, level };
+}
+
+const between = (rows, fromMs, toMs) => rows.filter((row) => row.t >= fromMs && row.t < toMs);
+
+/** The spin's inward pull in g over a stretch of flight. The readings are
+ *  averaged as a vector first: drag and lift circle in the sensor's frame and
+ *  cancel, the pull of the spin does not. */
+function spinPull(rows, offset) {
+  return Math.hypot(mean(rows.map((row) => row.ax)) - offset.ax, mean(rows.map((row) => row.ay)) - offset.ay);
+}
+
+const pullToRadS = (pull, radiusMm) => Math.sqrt((pull * G) / (radiusMm / 1000));
+
+/** The sensor's real distance from the spin axis, from stretches of flight
+ *  where the gyro was below its ceiling: least-squares fit of pull = w^2 * r
+ *  over 0.3 s windows. Null without at least one such window. */
+function radiusFromFlight(rows, offset, fromMs, toMs) {
+  let top = 0;
+  let bottom = 0;
+  let samples = 0;
+  for (let start = fromMs; start + RADIUS_WINDOW_MS <= toMs; start += RADIUS_WINDOW_MS) {
+    const window = between(rows, start, start + RADIUS_WINDOW_MS);
+    if (window.length < 5 || window.some((row) => Math.abs(row.gz) > GYRO_CEILING_RAD_S)) continue;
+    const w2 = mean(window.map((row) => row.gx ** 2 + row.gy ** 2 + row.gz ** 2));
+    top += spinPull(window, offset) * G * w2;
+    bottom += w2 * w2;
+    samples += window.length;
+  }
+  return samples ? { radiusMm: (top / bottom) * 1000, samples } : null;
+}
+
+/** Size of the part of the in-plane reading that turns at `hz` (signed) over
+ *  a window, in g. Each row is weighted by a Hann taper on its own time stamp,
+ *  so uneven sampling does not matter. */
+function turningPart(window, startMs, hz) {
+  let re = 0;
+  let im = 0;
+  let weights = 0;
+  for (const { t, x, y } of window) {
+    const weight = 0.5 - 0.5 * Math.cos((2 * Math.PI * (t - startMs)) / DRAG_WINDOW_MS);
+    const angle = (-2 * Math.PI * hz * t) / 1000;
+    re += weight * (x * Math.cos(angle) - y * Math.sin(angle));
+    im += weight * (x * Math.sin(angle) + y * Math.cos(angle));
+    weights += weight;
+  }
+  return Math.hypot(re, im) / weights;
+}
+
+/** Largest turning part between two frequencies: { size, hz }. */
+function strongestTurn(window, startMs, lowHz, highHz) {
+  let best = { size: 0, hz: lowHz };
+  for (let hz = lowHz; hz <= highHz; hz += DRAG_SEARCH_HZ) {
+    const size = turningPart(window, startMs, hz);
+    if (size > best.size) best = { size, hz };
+  }
+  return best;
+}
+
+/** Air drag through the flight, as { ms, dragG } at the centre of each window.
+ *  Drag stays fixed in space while the sensor turns with the disc, so in the
+ *  sensor's frame it circles once per turn, against the spin. Wobble circles the
+ *  other way and is left out. The spin rate is first taken from the spin's own
+ *  pull, then corrected by where the drag actually shows up, so a wrong
+ *  sensor-distance setting does not move the answer. */
+function dragThroughFlight(rows, offset, radiusMm, spinSign, fromMs, toMs) {
+  const windows = [];
+  for (let start = fromMs; start + DRAG_WINDOW_MS <= toMs; start += DRAG_STEP_MS) {
+    const slice = between(rows, start, start + DRAG_WINDOW_MS);
+    if (slice.length < 8) continue;
+    const meanX = mean(slice.map((row) => row.ax));
+    const meanY = mean(slice.map((row) => row.ay));
+    const spinHz = pullToRadS(Math.hypot(meanX - offset.ax, meanY - offset.ay), radiusMm) / (2 * Math.PI);
+    windows.push({
+      start, spinHz, turning: slice.map((row) => ({ t: row.t, x: row.ax - meanX, y: row.ay - meanY })),
+    });
+  }
+  // Where the drag shows up relative to the first guess, weighted towards the
+  // windows where it is strongest.
+  let weighted = 0;
+  let weight = 0;
+  for (const window of windows) {
+    const [low, high] = [0.75 * window.spinHz, 1.25 * window.spinHz];
+    const found = spinSign > 0 ? strongestTurn(window.turning, window.start, -high, -low)
+      : strongestTurn(window.turning, window.start, low, high);
+    weighted += found.size ** 2 * (Math.abs(found.hz) / window.spinHz);
+    weight += found.size ** 2;
+  }
+  const correction = weight > 0 ? weighted / weight : 1;
+  return windows.map((window) => {
+    const centre = -spinSign * correction * window.spinHz;
+    return {
+      ms: window.start + DRAG_WINDOW_MS / 2,
+      dragG: strongestTurn(window.turning, window.start, centre - 0.8, centre + 0.8).size,
+    };
+  });
+}
+
+/** Adds up sqrt(drag) over the flight, in sqrt(g) x seconds: straight lines
+ *  between window centres, held level before the first and after the last. */
+function dragIntegral(points, fromMs, toMs) {
+  if (!points.length) return null;
+  const root = points.map((point) => Math.sqrt(point.dragG));
+  let total = root[0] * (points[0].ms - fromMs) + root[root.length - 1] * (toMs - points[points.length - 1].ms);
+  for (let i = 1; i < points.length; i++) total += ((root[i] + root[i - 1]) / 2) * (points[i].ms - points[i - 1].ms);
+  return total / 1000;
+}
+
+/** Everything the page says about the throw in a capture. `{ found: false }`
+ *  when the recording holds no throw.
+ *  - `handedness` is "right" or "left": a left-hander's spin is mirrored.
+ *  - `distanceM` is an estimate of travel through the air, up to the landing or
+ *    to the end of the recording when `complete` is false. */
+export function analyseFlight(rows, {
+  radiusMm, offset = DEFAULT_OFFSET_G, handedness = "right", dragConstant = DEFAULT_DRAG_CONSTANT,
+} = {}) {
+  const span = findFlight(rows, offset);
+  if (!span) return { found: false };
+  const releaseMs = rows[span.release].t;
+  const landMs = rows[span.land].t;
+  const flightMs = landMs - releaseMs;
+
+  const spinAt = (fromMs, toMs) => {
+    const window = between(rows, fromMs, toMs);
+    return window.length < 5 ? null : pullToRadS(spinPull(window, offset), radiusMm) * RPM_PER_RAD_S;
+  };
+  const spinSign = mean(between(rows, releaseMs + 100, landMs - 50).map((row) => row.gz)) < 0 ? -1 : 1;
+
+  // In a normal flight the air holds the disc up from below, which this board
+  // reads as negative z. A disc flying upside down reads the other way.
+  const liftG = mean(between(rows, releaseMs + 0.2 * flightMs, releaseMs + 0.8 * flightMs).map((row) => row.az)) - offset.az;
+  const inverted = liftG > INVERTED_LIFT_G;
+  const backhandSign = handedness === "left" ? -1 : 1;
+  const type = inverted ? "overhand" : spinSign === backhandSign ? "backhand" : "forehand";
+
+  const drag = dragThroughFlight(rows, offset, radiusMm, spinSign, releaseMs + 100, landMs - 30);
+  const integral = dragIntegral(drag, releaseMs, landMs);
+
+  return {
+    found: true,
+    complete: span.complete,
+    releaseS: releaseMs / 1000,
+    landS: landMs / 1000,
+    flightS: flightMs / 1000,
+    spinSign,
+    spinReleaseRpm: spinAt(releaseMs + 150, releaseMs + 450),
+    spinLandRpm: span.complete ? spinAt(landMs - 350, landMs - 50) : null,
+    radius: radiusFromFlight(rows, offset, releaseMs + 450, landMs - 50),
+    liftG,
+    inverted,
+    type,
+    dragIntegral: integral,
+    distanceM: integral === null ? null : dragConstant * integral,
+  };
+}

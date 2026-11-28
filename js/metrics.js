@@ -6,6 +6,12 @@ export const G = 9.80665;
  *  Prototype 1 holder CAD. The real chip-to-axis distance must be measured. */
 export const DEFAULT_RADIUS_MM = 29.1;
 
+/** What this pod's ADXL375 reads, in g, when nothing is acting on it. Measured
+ *  from three stretches of the disc lying on the ground in the 27 Nov 2026 field
+ *  captures (two face up, one flipped). It belongs to this one chip: a new board
+ *  needs its own. */
+export const DEFAULT_OFFSET_G = Object.freeze({ ax: 0.434, ay: 0.585, az: 0.126 });
+
 /** Below this in-plane pull the ±200 g sensor (0.049 g per step) is mostly
  *  noise, so no spin estimate is given. About 96 RPM at 29.1 mm. */
 export const MIN_PULL_G = 0.3;
