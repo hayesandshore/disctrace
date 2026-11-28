@@ -66,14 +66,15 @@ Two numbers go into it, both measured on the Prototype 1 pod in the field test o
 
 ## Throw type and distance
 
-When a capture holds a throw, the throw page shows four more numbers above the charts. All of them are estimates.
+When a capture holds a throw, the throw page shows five more numbers above the charts, and a chart of speed through the flight. All of them are estimates. The pod records a throw and sends it afterwards, so they appear when the throw is downloaded, not while the disc is in the air.
 
-- **Throw type.** An overhand flies upside down, so the air pushes on the opposite face of the disc and the z reading changes sign. Otherwise backhand and forehand spin in opposite directions. A left-handed thrower is mirrored: set **Thrower** on the throw page.
+- **Throw type.** An overhead throw flies upside down, so the air pushes on the opposite face of the disc and the z reading changes sign. Otherwise backhand and forehand spin in opposite directions. A left-handed thrower is mirrored: set **Thrower** on the throw page.
 - **Estimated distance.** In flight the pod feels air drag as a small push that stays fixed in space while the sensor turns with the disc. The page reads its size, takes airspeed as a constant times the square root of that push, and adds it up from release to landing. The constant in `js/flight.js` was fitted to five throws of one disc measured by phone GPS (60 to 127 ft), and matched each within 12 ft. Another disc needs its own constant. The number is travel through the air: wind and a curved flight change it, and roll after landing is not counted.
-- **Flight time.** Release to the first hard knock.
-- **Spin at release.** From the accelerometer, a moment after the disc leaves the hand.
+- **Speed at release.** The same drag reading, about 0.4 seconds after the disc leaves the hand, with the same constant. It has not been checked against a radar gun. Late in a high, floating throw the drag in the disc's plane fades and the speed reads low.
+- **Spin at release.** From the accelerometer, a moment after the disc leaves the hand. The gyro stops at 317 RPM; this reading does not. The sensor's own ceiling of 200 g is reached at about 2,580 RPM.
+- **Time in air.** Release to the first hard knock.
 
-A recording that ends before the landing shows "At least" and "Over". A recording with no throw in it says so. The rule for throw type has seen one overhand and one thrower, so treat it as a first version.
+A recording that ends before the landing shows "At least" and "Over". A recording with no throw in it says so. The rule for throw type has seen one overhead throw and one thrower, so treat it as a first version.
 
 ## Files
 

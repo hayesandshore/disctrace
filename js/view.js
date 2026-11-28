@@ -173,10 +173,13 @@ export function podView({
 
 const whole = (value) => Math.round(value).toLocaleString("en-US");
 const FEET_PER_M = 1 / 0.3048;
+const MPH_PER_MPS = 2.23694;
+const KMH_PER_MPS = 3.6;
+const GYRO_LIMIT_RPM = 317;
 const TYPE = {
   backhand: { value: "Backhand", small: "from the way it spins" },
   forehand: { value: "Forehand", small: "from the way it spins" },
-  overhand: { value: "Overhand", small: "the disc flew upside down" },
+  overhand: { value: "Overhead", small: "the disc flew upside down" },
 };
 
 /** The flight numbers on the throw page, from flight.js's result: a list of
@@ -196,17 +199,27 @@ export function flightStats(flight) {
       ? { value: feet, small: `${whole(flight.distanceM)} m through the air, from air drag` }
       : { value: `At least ${feet}`, small: cutShort };
   }
+  const speed = flight.releaseSpeedMps === null
+    ? { value: "Too short to estimate", small: "the flight was under a second" }
+    : {
+      value: `${whole(flight.releaseSpeedMps * MPH_PER_MPS)} mph`,
+      small: `${whole(flight.releaseSpeedMps * KMH_PER_MPS)} km/h, estimated from air drag`,
+    };
+  // The gyro stops at 317 RPM. This figure comes from the high-g sensor, which does not.
+  let spinNote = flight.spinLandRpm === null ? "from the high-g sensor" : `${whole(flight.spinLandRpm)} RPM at landing`;
+  if (flight.spinReleaseRpm > GYRO_LIMIT_RPM) spinNote += ", no gyro limit";
   const seconds = `${flight.flightS.toFixed(2)} s`;
   return [
     { name: "Throw type", ...TYPE[flight.type] },
     { name: "Estimated distance", ...distance },
-    flight.complete
-      ? { name: "Flight time", value: seconds, small: "release to landing" }
-      : { name: "Flight time", value: `Over ${seconds}`, small: cutShort },
+    { name: "Speed at release", ...speed },
     {
       name: "Spin at release",
       value: flight.spinReleaseRpm === null ? "Not read" : `${whole(flight.spinReleaseRpm)} RPM`,
-      small: flight.spinLandRpm === null ? "from the high-g sensor" : `${whole(flight.spinLandRpm)} RPM at landing`,
+      small: spinNote,
     },
+    flight.complete
+      ? { name: "Time in air", value: seconds, small: "release to landing" }
+      : { name: "Time in air", value: `Over ${seconds}`, small: cutShort },
   ];
 }
