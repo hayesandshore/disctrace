@@ -2,7 +2,7 @@
 
 A web page for the DGT-1 disc pod. It connects over Bluetooth, Wi-Fi or a USB cable, arms the pod, downloads the capture after a throw, saves it on the device, and shows spin and acceleration charts. Over Bluetooth it works with firmware 1.0 (both the handoff ZIP version and the Drive version) and firmware 1.1. Over Wi-Fi and USB it works with firmware 2.1.0, which serves this page from the pod itself.
 
-**Status.** Everything here was tested against a simulated pod: the Bluetooth and USB code against stand-ins for the browser's Bluetooth and serial APIs, and the Wi-Fi code against the Wi-Fi firmware running on a computer. It has not yet talked to the real pod.
+**Status.** The links were tested against a simulated pod: the Bluetooth and USB code against stand-ins for the browser's Bluetooth and serial APIs, and the Wi-Fi code against the Wi-Fi firmware running on a computer. The throw numbers (spin, type, distance) are tested against six real captures from the pod.
 
 ## What you need
 
@@ -57,7 +57,23 @@ The copy of this page on GitHub Pages cannot reach a pod on Wi-Fi: browsers stop
 
 ## The spin estimate
 
-Above about 317 RPM the gyro cannot read spin, so the page estimates it from the high-g accelerometer: a sensor at distance r from the spin axis feels an inward pull of spin² × r. The distance is a setting on the throw page and defaults to 29.1 mm, the board centre in the holder CAD. A slow hand spin lets the page work out the real distance, and it offers that value as a button. The estimate holds in flight and in a steady spin. It reads high during the throw itself and at landing.
+Above about 317 RPM the gyro cannot read spin, so the page estimates it from the high-g accelerometer: a sensor at distance r from the spin axis feels an inward pull of spin² × r. The estimate holds in flight and in a steady spin. It reads high during the throw itself and at landing.
+
+Two numbers go into it, both measured on the Prototype 1 pod in the field test of 27 Nov 2026:
+
+- **The sensor's distance from the centre.** A setting on the throw page. It defaults to 26.8 mm, where the gyro and the accelerometer agree in flight. The holder CAD puts the board centre at 29.1 mm. When a capture lets the page check the distance, from a flight the gyro could still read or from a slow hand spin, it offers the value as a button.
+- **The sensor's zero offset.** The chip reads about (0.43, 0.59, 0.13) g with nothing acting on it. A capture with a still stretch before the trigger measures its own offset. A real throw has none, so the measured one is removed. Both values are in `js/metrics.js` and belong to this one board.
+
+## Throw type and distance
+
+When a capture holds a throw, the throw page shows four more numbers above the charts. All of them are estimates.
+
+- **Throw type.** An overhand flies upside down, so the air pushes on the opposite face of the disc and the z reading changes sign. Otherwise backhand and forehand spin in opposite directions. A left-handed thrower is mirrored: set **Thrower** on the throw page.
+- **Estimated distance.** In flight the pod feels air drag as a small push that stays fixed in space while the sensor turns with the disc. The page reads its size, takes airspeed as a constant times the square root of that push, and adds it up from release to landing. The constant in `js/flight.js` was fitted to five throws of one disc measured by phone GPS (60 to 127 ft), and matched each within 12 ft. Another disc needs its own constant. The number is travel through the air: wind and a curved flight change it, and roll after landing is not counted.
+- **Flight time.** Release to the first hard knock.
+- **Spin at release.** From the accelerometer, a moment after the disc leaves the hand.
+
+A recording that ends before the landing shows "At least" and "Over". A recording with no throw in it says so. The rule for throw type has seen one overhand and one thrower, so treat it as a first version.
 
 ## Files
 
@@ -70,11 +86,12 @@ Above about 317 RPM the gyro cannot read spin, so the page estimates it from the
 | `js/transport-wifi.js` | Wi-Fi link to a pod that serves this page (firmware 2.1.0). |
 | `js/transport-serial.js` | USB link to the same firmware, through the browser's Web Serial API. |
 | `js/transport-sim.js` | The simulated pod. |
-| `js/metrics.js` | Spin estimate, distance calibration, capture numbers. |
-| `js/view.js` | Which message and buttons the pod panel shows in each state. |
+| `js/metrics.js` | Spin estimate, sensor distance check, capture numbers. |
+| `js/flight.js` | The throw inside a capture: release, landing, spin, throw type, estimated distance. |
+| `js/view.js` | Which message and buttons the pod panel shows in each state, and the wording of the flight numbers. |
 | `js/diagnostics.js` | The diagnostics console's checks and wording. |
 | `js/chart.js`, `js/store.js`, `js/app.js` | Charts, saved throws (IndexedDB), page wiring. |
-| `tests/` | Tests for the logic above. Run `npm test` (needs Node 22 or later, nothing to install). |
+| `tests/` | Tests for the logic above. Run `npm test` (needs Node 22 or later, nothing to install). `tests/fixtures/field-2026-11-27/` holds six real captures from the pod. |
 | `firmware/` | The pod's CircuitPython firmware (1.0.2 and 1.1.2 for Bluetooth, 2.1.0 for Wi-Fi and USB), its simulator tests and install notes. Start with `firmware/CHANGES.md`, or `firmware/WIFI.md` for Wi-Fi. |
 
 `protocol.js`, `client.js`, `metrics.js` and `view.js` use no browser features, so a native iPhone app could reuse their rules.
