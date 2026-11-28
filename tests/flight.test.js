@@ -223,6 +223,52 @@ test("a flight too short to read drag from has no distance", () => {
   assert.equal(flight.distanceM, null);
 });
 
+// Speed --------------------------------------------------------------------------------
+// The same reading as distance: airspeed is K * sqrt(drag in g) at each moment.
+
+const MPH_PER_MPS = 2.23694;
+
+test("speed after release is K x sqrt(drag) at the first reading of the flight", () => {
+  const flight = analyseFlight(throwCapture({ dragG: () => 0.25 }), { radiusMm: 26.8, dragConstant: 28 });
+  within(flight.releaseSpeedMps, 14, 0.5, "speed after release");
+});
+
+test("speed through the flight follows the drag as it fades", () => {
+  const rows = throwCapture({ releaseMs: 200, flightMs: 2500, dragG: (s) => (0.6 - 0.1 * s) ** 2 });
+  const flight = analyseFlight(rows, { radiusMm: 26.8, dragConstant: 28 });
+  assert.equal(flight.speedMps.length, rows.length);
+  const at = (ms) => flight.speedMps[rows.findIndex((row) => row.t === ms)];
+  within(at(1200), 28 * 0.5, 0.6, "speed one second into the flight");
+  within(at(2200), 28 * 0.4, 0.6, "speed two seconds into the flight");
+});
+
+test("speed is only given between release and landing", () => {
+  const rows = throwCapture({ releaseMs: 200, flightMs: 2500 });
+  const { speedMps } = analyseFlight(rows, { radiusMm: 26.8 });
+  rows.forEach((row, i) => {
+    if (row.t < 150 || row.t > 2750) assert.equal(speedMps[i], null, `speed at ${row.t} ms`);
+    if (row.t > 250 && row.t < 2650) assert.ok(speedMps[i] > 0, `no speed at ${row.t} ms`);
+  });
+});
+
+test("the speed curve adds up to the distance", () => {
+  const rows = throwCapture({ dragG: (s) => 0.3 - 0.05 * s });
+  const flight = analyseFlight(rows, { radiusMm: 26.8 });
+  let travelled = 0;
+  for (let i = 1; i < rows.length; i++) {
+    if (flight.speedMps[i] !== null && flight.speedMps[i - 1] !== null) {
+      travelled += ((flight.speedMps[i] + flight.speedMps[i - 1]) / 2) * ((rows[i].t - rows[i - 1].t) / 1000);
+    }
+  }
+  within(travelled, flight.distanceM, flight.distanceM * 0.02, "area under the speed curve");
+});
+
+test("a flight too short to read drag from has no speed", () => {
+  const flight = analyseFlight(throwCapture({ flightMs: 600 }), { radiusMm: 26.8 });
+  assert.equal(flight.releaseSpeedMps, null);
+  assert.ok(flight.speedMps.every((value) => value === null));
+});
+
 // Real captures --------------------------------------------------------------------------
 // Six throws from the field test of 27 Nov 2026 (firmware 1.0). The type and
 // distance come from the GPS app used that day; flight time and spin from a
@@ -235,11 +281,11 @@ const fieldRows = (n) => parseCapturedText(
 const FEET_PER_M = 1 / 0.3048;
 
 const FIELD = [
-  { n: 4, type: "backhand", gpsFt: 60, flightS: 2.07, spinRpm: 390, radiusMm: 26.8 },
-  { n: 5, type: "backhand", gpsFt: 127, flightS: 2.85, spinRpm: 681, radiusMm: null },
-  { n: 6, type: "overhand", gpsFt: 104, flightS: 2.21, spinRpm: 506, radiusMm: null },
-  { n: 7, type: "forehand", gpsFt: 62, flightS: 2.46, spinRpm: 363, radiusMm: 26.7 },
-  { n: 8, type: "forehand", gpsFt: 97, flightS: 3.69, spinRpm: 466, radiusMm: null },
+  { n: 4, type: "backhand", gpsFt: 60, flightS: 2.07, spinRpm: 390, radiusMm: 26.8, mph: 22 },
+  { n: 5, type: "backhand", gpsFt: 127, flightS: 2.85, spinRpm: 681, radiusMm: null, mph: 37.5 },
+  { n: 6, type: "overhand", gpsFt: 104, flightS: 2.21, spinRpm: 506, radiusMm: null, mph: 34 },
+  { n: 7, type: "forehand", gpsFt: 62, flightS: 2.46, spinRpm: 363, radiusMm: 26.7, mph: 26.5 },
+  { n: 8, type: "forehand", gpsFt: 97, flightS: 3.69, spinRpm: 466, radiusMm: null, mph: 34 },
 ];
 
 for (const expected of FIELD) {
@@ -251,6 +297,7 @@ for (const expected of FIELD) {
     within(flight.flightS, expected.flightS, 0.03, "flight time");
     within(flight.spinReleaseRpm, expected.spinRpm, expected.spinRpm * 0.02, "spin at release");
     within(flight.distanceM * FEET_PER_M, expected.gpsFt, 15, "distance in feet");
+    within(flight.releaseSpeedMps * MPH_PER_MPS, expected.mph, 1.5, "speed after release in mph");
     if (expected.radiusMm === null) assert.equal(flight.radius, null);
     else within(flight.radius.radiusMm, expected.radiusMm, 0.3, "sensor distance");
   });
