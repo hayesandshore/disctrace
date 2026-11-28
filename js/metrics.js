@@ -2,9 +2,11 @@
 
 export const G = 9.80665;
 
-/** Distance from the disc's centre to the ADXL375 board centre in the
- *  Prototype 1 holder CAD. The real chip-to-axis distance must be measured. */
-export const DEFAULT_RADIUS_MM = 29.1;
+/** Distance from the disc's spin axis to the ADXL375 chip. The holder CAD puts
+ *  the board centre at 29.1 mm. In the 27 Nov 2026 field captures the gyro and
+ *  the accelerometer agree at 26.8 mm (26.5 to 26.9 over eight stretches of
+ *  flight in two throws), so that is the default. */
+export const DEFAULT_RADIUS_MM = 26.8;
 
 /** What this pod's ADXL375 reads, in g, when nothing is acting on it. Measured
  *  from three stretches of the disc lying on the ground in the 27 Nov 2026 field
@@ -13,18 +15,19 @@ export const DEFAULT_RADIUS_MM = 29.1;
 export const DEFAULT_OFFSET_G = Object.freeze({ ax: 0.434, ay: 0.585, az: 0.126 });
 
 /** Below this in-plane pull the ±200 g sensor (0.049 g per step) is mostly
- *  noise, so no spin estimate is given. About 96 RPM at 29.1 mm. */
+ *  noise, so no spin estimate is given. About 100 RPM at 26.8 mm. */
 export const MIN_PULL_G = 0.3;
 
 const RPM_PER_RAD_S = 30 / Math.PI;
 const STILL_RAD_S = 0.2;
 
 /** Average x/y reading of the high-g accelerometer while the pod sat still
- *  before the trigger. Removes the chip's zero offset and any tilt. */
-export function restingOffset(rows) {
+ *  before the trigger. Removes the chip's zero offset and any tilt. A capture
+ *  with no still stretch gets `fallback` instead. */
+export function restingOffset(rows, fallback = { ax: 0, ay: 0 }) {
   const still = rows.filter((row) => row.t < 0
     && Math.abs(row.gx) < STILL_RAD_S && Math.abs(row.gy) < STILL_RAD_S && Math.abs(row.gz) < STILL_RAD_S);
-  if (still.length < 5) return { ax: 0, ay: 0 };
+  if (still.length < 5) return { ax: fallback.ax, ay: fallback.ay };
   const sum = still.reduce((acc, row) => ({ ax: acc.ax + row.ax, ay: acc.ay + row.ay }), { ax: 0, ay: 0 });
   return { ax: sum.ax / still.length, ay: sum.ay / still.length };
 }
@@ -82,9 +85,11 @@ function robustPeak(values) {
   return peak;
 }
 
-/** Everything the throw page shows, from parsed rows and the radius setting. */
-export function analyse(rows, { radiusMm }) {
-  const offset = restingOffset(rows);
+/** Everything the throw page shows, from parsed rows and the radius setting.
+ *  A real throw is triggered with the disc already moving, so it has no still
+ *  stretch to read the sensor's offset from: `fallbackOffset` is used then. */
+export function analyse(rows, { radiusMm, fallbackOffset = DEFAULT_OFFSET_G }) {
+  const offset = restingOffset(rows, fallbackOffset);
   const estRpm = estimatedSpin(rows, radiusMm, offset);
   const durationS = (rows[rows.length - 1].t - rows[0].t) / 1000;
   let maxGapMs = 0;
