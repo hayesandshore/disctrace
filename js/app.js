@@ -686,8 +686,9 @@ function renderThrow() {
       el("option", { value: "right", text: "Right-handed" }), el("option", { value: "left", text: "Left-handed" }));
     hand.value = ui.handedness;
     flightNote = el("div", { class: "flight-note" }, el("label", { for: "handedness", text: "Thrower" }), hand,
-      el("p", { class: "radius-note", text: "Type and distance are estimates, checked so far against five throws of one disc. "
-        + "Distance is travel through the air: wind and a curved flight change it, and roll after landing is not counted." }));
+      el("p", { class: "radius-note", text: "Type, distance and speed are estimates, checked so far against five throws of one disc. "
+        + "Speed and distance are through the air: wind and a curved flight change them, roll after landing is not counted, "
+        + "and speed reads low late in a high, floating throw." }));
   }
 
   // On a real throw the peak of the estimate is the throw itself, not the spin,
@@ -698,7 +699,9 @@ function renderThrow() {
       "from the high-g sensor"),
     stat("Gyro spin",
       result.gyroLimited ? "Exceeded reliable range" : `${fmt(result.peakGyroRpm ?? 0)} RPM peak`,
-      result.gyroLimited ? "the gyro stops at 317 RPM" : "within the gyro's range"),
+      result.gyroLimited
+        ? (flight?.found ? "the gyro stops at 317 RPM; the spin above comes from the high-g sensor" : "the gyro stops at 317 RPM")
+        : "within the gyro's range"),
     stat("Peak acceleration during capture", `${fmt(result.peakG, 1)} g`, "can come from the landing"),
     stat("Capture length", `${fmt(result.durationS, 2)} s`,
       `${fmt(result.sampleCount)} samples at ${fmt(result.rateHz, 1)} per second, longest gap ${fmt(result.maxGapMs, 1)} ms`));
@@ -729,7 +732,8 @@ function renderThrow() {
   radius.append(el("p", { class: "radius-note", text: "The spin estimate assumes the disc's centre is not being pushed. "
     + "It holds in flight and in a steady spin, and reads high during the throw itself and at landing." }));
 
-  const charts = el("div", { class: "charts" }, el("div"), el("div"), el("div"));
+  const hasSpeed = flight?.found && flight.releaseSpeedMps !== null;
+  const charts = el("div", { class: "charts" }, hasSpeed ? el("div") : null, el("div"), el("div"), el("div"));
   const table = el("details", { class: "data-details", ontoggle: (event) => {
     if (event.target.open && !event.target.querySelector("table")) event.target.append(dataTable(record));
   } }, el("summary", { text: "Data table" }),
@@ -742,7 +746,16 @@ function renderThrow() {
 
   const { series } = result;
   const group = chartGroup();
-  const [spinBox, accelBox, gyroBox] = charts.children;
+  const [spinBox, accelBox, gyroBox] = [...charts.children].slice(-3);
+  if (hasSpeed) {
+    lineChart(charts.firstElementChild, {
+      title: "Speed through the flight, estimated", unit: "mph", x: series.t, group,
+      series: [{
+        name: "From air drag", color: "var(--series-1)",
+        values: flight.speedMps.map((value) => (value === null ? null : value * 2.23694)),
+      }],
+    });
+  }
   lineChart(spinBox, {
     title: "Spin", unit: "RPM", x: series.t, group,
     series: [

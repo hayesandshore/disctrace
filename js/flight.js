@@ -198,11 +198,29 @@ function dragIntegral(points, fromMs, toMs) {
   return total / 1000;
 }
 
+/** Airspeed at a moment of the flight, from { ms, mps } readings at the window
+ *  centres: straight lines between them, held level out to the release and the
+ *  landing, and null outside the flight. The same shape `dragIntegral` adds up,
+ *  so the area under this curve is the distance. */
+function speedAt(points, ms, fromMs, toMs) {
+  if (!points.length || ms < fromMs || ms > toMs) return null;
+  if (ms <= points[0].ms) return points[0].mps;
+  for (let i = 1; i < points.length; i++) {
+    if (ms <= points[i].ms) {
+      const part = (ms - points[i - 1].ms) / (points[i].ms - points[i - 1].ms);
+      return points[i - 1].mps + part * (points[i].mps - points[i - 1].mps);
+    }
+  }
+  return points[points.length - 1].mps;
+}
+
 /** Everything the page says about the throw in a capture. `{ found: false }`
  *  when the recording holds no throw.
  *  - `handedness` is "right" or "left": a left-hander's spin is mirrored.
  *  - `distanceM` is an estimate of travel through the air, up to the landing or
- *    to the end of the recording when `complete` is false. */
+ *    to the end of the recording when `complete` is false.
+ *  - `speedMps` has one estimated airspeed per row, null outside the flight.
+ *    `releaseSpeedMps` is the first reading, about 0.4 s after the release. */
 export function analyseFlight(rows, {
   radiusMm, offset = DEFAULT_OFFSET_G, handedness = "right", dragConstant = DEFAULT_DRAG_CONSTANT,
 } = {}) {
@@ -227,6 +245,7 @@ export function analyseFlight(rows, {
 
   const drag = dragThroughFlight(rows, offset, radiusMm, spinSign, releaseMs + 100, landMs - 30);
   const integral = dragIntegral(drag, releaseMs, landMs);
+  const speed = drag.map((point) => ({ ms: point.ms, mps: dragConstant * Math.sqrt(point.dragG) }));
 
   return {
     found: true,
@@ -243,5 +262,7 @@ export function analyseFlight(rows, {
     type,
     dragIntegral: integral,
     distanceM: integral === null ? null : dragConstant * integral,
+    releaseSpeedMps: speed.length ? speed[0].mps : null,
+    speedMps: rows.map((row) => speedAt(speed, row.t, releaseMs, landMs)),
   };
 }
