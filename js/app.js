@@ -10,8 +10,9 @@ import { SerialTransport } from "./transport-serial.js";
 import { ThrowStore, newId } from "./store.js";
 import { exportedCsv, parseCapturedText } from "./protocol.js";
 import { analyse, DEFAULT_RADIUS_MM } from "./metrics.js";
+import { analyseFlight } from "./flight.js";
 import { lineChart, chartGroup } from "./chart.js";
-import { podView } from "./view.js";
+import { podView, flightStats } from "./view.js";
 import { ConsoleLog, SITE_VERSION, describeTrace, environmentLines, hintFor, stateChanges } from "./diagnostics.js";
 
 const params = new URLSearchParams(location.search);
@@ -23,6 +24,14 @@ const WIFI = servedByPod(location);
 // True when this browser can reach a pod on a USB cable: the backup for a pod
 // on Wi-Fi firmware. Browsers only allow it on https or on this computer.
 const USB = !WIFI && SerialTransport.supported && window.isSecureContext;
+
+// Settings kept in this browser. They are named before `ui` below, which reads
+// them as the page starts.
+// The sensor distance used to be kept as "disctrace.radiusMm". Values saved there
+// came from the CAD figure or from a slow spin read without the sensor's zero
+// offset removed, so they are left behind and the field-calibrated default applies.
+const RADIUS_KEY = "disctrace.radiusMm.v2";
+const HANDEDNESS_KEY = "disctrace.handedness";
 
 const client = new PodClient();
 const store = new ThrowStore();
@@ -37,6 +46,7 @@ const ui = {
   busy: false,
   simFirmware: "1.1",
   radiusMm: loadRadius(),
+  handedness: loadHandedness(),
 };
 window.disctrace = { client, store, ui };   // handle for debugging from the console
 
@@ -60,7 +70,7 @@ const fmt = (value, digits = 0) =>
 
 function loadRadius() {
   try {
-    const stored = Number(localStorage.getItem("disctrace.radiusMm"));
+    const stored = Number(localStorage.getItem(RADIUS_KEY));
     return stored >= 5 && stored <= 150 ? stored : DEFAULT_RADIUS_MM;
   } catch {
     return DEFAULT_RADIUS_MM;
@@ -69,7 +79,21 @@ function loadRadius() {
 
 function saveRadius(value) {
   try {
-    localStorage.setItem("disctrace.radiusMm", String(value));
+    localStorage.setItem(RADIUS_KEY, String(value));
+  } catch { /* storage unavailable: the setting lasts for this visit only */ }
+}
+
+function loadHandedness() {
+  try {
+    return localStorage.getItem(HANDEDNESS_KEY) === "left" ? "left" : "right";
+  } catch {
+    return "right";
+  }
+}
+
+function saveHandedness(value) {
+  try {
+    localStorage.setItem(HANDEDNESS_KEY, value);
   } catch { /* storage unavailable: the setting lasts for this visit only */ }
 }
 
@@ -610,6 +634,14 @@ function renderThrow() {
   }
   const { record, parsed } = ui.open;
   const result = analyse(parsed.rows, { radiusMm: ui.radiusMm });
+  // The flight numbers are extra: if they cannot be worked out, the charts and
+  // the capture numbers below must still show.
+  let flight = null;
+  try {
+    flight = analyseFlight(parsed.rows, { radiusMm: ui.radiusMm, handedness: ui.handedness });
+  } catch (error) {
+    say("error", `Could not read the flight in this capture: ${error.message}`);
+  }
 
   const label = el("input", {
     class: "throw-label", type: "text", value: record.label, "aria-label": "Throw name",
@@ -645,8 +677,23 @@ function renderThrow() {
 
   const stat = (name, value, small) => el("div", {}, el("dt", { text: name }),
     el("dd", { text: value }, small ? el("small", { text: small }) : null));
+  const flightBlock = flight
+    ? el("dl", { class: "stats flight-stats" }, ...flightStats(flight).map((item) => stat(item.name, item.value, item.small)))
+    : null;
+  let flightNote = null;
+  if (flight?.found) {
+    const hand = el("select", { id: "handedness", onchange: (event) => setHandedness(event.target.value) },
+      el("option", { value: "right", text: "Right-handed" }), el("option", { value: "left", text: "Left-handed" }));
+    hand.value = ui.handedness;
+    flightNote = el("div", { class: "flight-note" }, el("label", { for: "handedness", text: "Thrower" }), hand,
+      el("p", { class: "radius-note", text: "Type and distance are estimates, checked so far against five throws of one disc. "
+        + "Distance is travel through the air: wind and a curved flight change it, and roll after landing is not counted." }));
+  }
+
+  // On a real throw the peak of the estimate is the throw itself, not the spin,
+  // so the flight's own spin figure above replaces it.
   const stats = el("dl", { class: "stats" },
-    stat("Peak spin, estimated",
+    flight?.found ? null : stat("Peak spin, estimated",
       result.peakEstRpm === null ? "Too slow to estimate" : `${fmt(result.peakEstRpm)} RPM`,
       "from the high-g sensor"),
     stat("Gyro spin",
@@ -662,16 +709,21 @@ function renderThrow() {
   });
   const radius = el("div", { class: "radius" },
     el("label", { for: "radius", text: "Distance from the disc's centre to the high-g sensor" }), radiusInput, el("span", { text: "mm" }));
-  if (result.calibration) {
-    const suggested = Math.round(result.calibration.radiusMm * 10) / 10;
-    if (Math.abs(suggested - ui.radiusMm) < 0.05) {
-      radius.append(el("span", { class: "note", text: "Matches this capture's slow spin." }));
+  // A throw is checked against its own flight, where nothing but the spin pulls
+  // on the sensor. Anything else is checked against the slow spin the gyro read.
+  const calibration = flight?.found ? flight.radius : result.calibration;
+  const checkedOn = flight?.found ? "flight" : "slow spin";
+  if (calibration && calibration.radiusMm >= 5 && calibration.radiusMm <= 150) {
+    const suggested = Math.round(calibration.radiusMm * 10) / 10;
+    // Flights of the same pod agree to about 0.2 mm, so a smaller gap is not worth a button.
+    if (Math.abs(suggested - ui.radiusMm) < (flight?.found ? 0.25 : 0.05)) {
+      radius.append(el("span", { class: "note", text: `Matches this capture's ${checkedOn}.` }));
     } else {
       radius.append(el("button", {
         type: "button", class: "quiet", "data-action": "use-radius", text: `Use ${fmt(suggested, 1)} mm`,
         onclick: () => setRadius(suggested),
-      }), el("span", { class: "note", text: `This capture's slow spin suggests ${fmt(suggested, 1)} mm `
-        + `(${fmt(result.calibration.samples)} samples the gyro could read).` }));
+      }), el("span", { class: "note", text: `This capture's ${checkedOn} suggests ${fmt(suggested, 1)} mm `
+        + `(${fmt(calibration.samples)} samples the gyro could read).` }));
     }
   }
   radius.append(el("p", { class: "radius-note", text: "The spin estimate assumes the disc's centre is not being pushed. "
@@ -683,8 +735,10 @@ function renderThrow() {
   } }, el("summary", { text: "Data table" }),
   record.summaryRaw ? el("p", { class: "note", text: `Pod summary: ${record.summaryRaw}` }) : null);
 
-  main.replaceChildren(el("div", { class: "throw-head" }, label, actions),
-    el("p", { class: "throw-meta", text: meta }), stats, radius, charts, table);
+  // replaceChildren would print a missing block as the word "null".
+  main.replaceChildren(...[el("div", { class: "throw-head" }, label, actions),
+    el("p", { class: "throw-meta", text: meta }), flightBlock, flightNote, stats, radius, charts, table]
+    .filter((part) => part != null));
 
   const { series } = result;
   const group = chartGroup();
@@ -711,6 +765,12 @@ function renderThrow() {
       { name: "Y", color: "var(--series-2)", values: series.gy },
     ],
   });
+}
+
+function setHandedness(value) {
+  ui.handedness = value === "left" ? "left" : "right";
+  saveHandedness(ui.handedness);
+  renderThrow();
 }
 
 function setRadius(value) {

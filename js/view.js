@@ -168,3 +168,45 @@ export function podView({
   }
   return view;
 }
+
+// Throw page -------------------------------------------------------------------------------
+
+const whole = (value) => Math.round(value).toLocaleString("en-US");
+const FEET_PER_M = 1 / 0.3048;
+const TYPE = {
+  backhand: { value: "Backhand", small: "from the way it spins" },
+  forehand: { value: "Forehand", small: "from the way it spins" },
+  overhand: { value: "Overhand", small: "the disc flew upside down" },
+};
+
+/** The flight numbers on the throw page, from flight.js's result: a list of
+ *  { name, value, small }. Everything here is an estimate from the sensor, and
+ *  a recording that ended early only gives lower bounds. */
+export function flightStats(flight) {
+  if (!flight.found) {
+    return [{ name: "Throw", value: "None found", small: "this recording holds no release followed by a flight" }];
+  }
+  const cutShort = "the recording ended before the landing";
+  let distance;
+  if (flight.distanceM === null) {
+    distance = { value: "Too short to estimate", small: "the flight was under a second" };
+  } else {
+    const feet = `${whole(flight.distanceM * FEET_PER_M)} ft`;
+    distance = flight.complete
+      ? { value: feet, small: `${whole(flight.distanceM)} m through the air, from air drag` }
+      : { value: `At least ${feet}`, small: cutShort };
+  }
+  const seconds = `${flight.flightS.toFixed(2)} s`;
+  return [
+    { name: "Throw type", ...TYPE[flight.type] },
+    { name: "Estimated distance", ...distance },
+    flight.complete
+      ? { name: "Flight time", value: seconds, small: "release to landing" }
+      : { name: "Flight time", value: `Over ${seconds}`, small: cutShort },
+    {
+      name: "Spin at release",
+      value: flight.spinReleaseRpm === null ? "Not read" : `${whole(flight.spinReleaseRpm)} RPM`,
+      small: flight.spinLandRpm === null ? "from the high-g sensor" : `${whole(flight.spinLandRpm)} RPM at landing`,
+    },
+  ];
+}

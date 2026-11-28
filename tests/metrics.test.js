@@ -1,9 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import { readFileSync } from "node:fs";
+
 import {
-  G, DEFAULT_RADIUS_MM, restingOffset, estimatedSpin, calibrateRadius, analyse,
+  G, DEFAULT_RADIUS_MM, DEFAULT_OFFSET_G, restingOffset, estimatedSpin, calibrateRadius, analyse,
 } from "../js/metrics.js";
+import { parseCapturedText } from "../js/protocol.js";
 
 const RAD_PER_RPM = Math.PI / 30;
 
@@ -36,7 +39,7 @@ test("estimated spin recovers a steady 1,000 RPM from the off-centre acceleromet
 });
 
 test("estimated spin is null while the in-plane pull is under the sensor's noise floor", () => {
-  const rows = capture({ spinAt: () => 60 }); // 60 RPM at 29.1 mm is about 0.12 g
+  const rows = capture({ spinAt: () => 60 }); // 60 RPM at 26.8 mm is about 0.11 g
   assert.ok(estimatedSpin(rows, DEFAULT_RADIUS_MM, { ax: 0, ay: 0 }).every((value) => value === null));
 });
 
@@ -115,7 +118,10 @@ test("peak estimated spin is null when nothing rose above the noise floor", () =
 });
 
 test("analyse returns chart series aligned with the rows, with time in seconds", () => {
-  const rows = capture({ spinAt: (t) => (t >= 0 ? 1000 : 100), from: -100, to: 100 });
+  // Never still, so the pod's measured offset is removed: the rows carry it, as a real capture does.
+  const rows = capture({
+    spinAt: (t) => (t >= 0 ? 1000 : 100), from: -100, to: 100, offset: [DEFAULT_OFFSET_G.ax, DEFAULT_OFFSET_G.ay],
+  });
   const { series } = analyse(rows, { radiusMm: DEFAULT_RADIUS_MM });
   assert.equal(series.t.length, rows.length);
   within(series.t[0], -0.1, 1e-12);
@@ -135,4 +141,33 @@ test("analyse includes the IMU accelerometer magnitude for twelve-column capture
 test("analyse offers a radius calibration when the capture supports one", () => {
   const rows = capture({ spinAt: (t) => (t >= 0 ? 200 : 0), radiusMm: 31 });
   within(analyse(rows, { radiusMm: DEFAULT_RADIUS_MM }).calibration.radiusMm, 31, 0.01);
+});
+
+test("the default sensor distance is the one the gyro confirmed in the field, not the CAD figure", () => {
+  assert.equal(DEFAULT_RADIUS_MM, 26.8);
+});
+
+test("resting offset falls back to the offset it is given when no row is still", () => {
+  const rows = capture({ spinAt: () => 500, from: 0 });
+  assert.deepEqual(restingOffset(rows, { ax: 0.4, ay: 0.6 }), { ax: 0.4, ay: 0.6 });
+});
+
+test("analyse removes this pod's measured offset when the capture has no still rows", () => {
+  const rows = capture({ spinAt: () => 400, from: 0, offset: [DEFAULT_OFFSET_G.ax, DEFAULT_OFFSET_G.ay] });
+  const got = analyse(rows, { radiusMm: DEFAULT_RADIUS_MM });
+  within(got.series.estRpm[50], 400, 0.5);
+  within(got.offset.ax, DEFAULT_OFFSET_G.ax, 1e-12);
+});
+
+test("a still stretch before the trigger still takes priority over the pod's measured offset", () => {
+  const rows = capture({ spinAt: (t) => (t >= 0 ? 400 : 0), offset: [0.1, -0.2] });
+  within(analyse(rows, { radiusMm: DEFAULT_RADIUS_MM }).series.estRpm[100], 400, 0.5);
+});
+
+test("on a real throw the spin chart no longer reads low in flight", () => {
+  // Field throw 5 of 27 Nov 2026: about 650 RPM one and a half seconds in.
+  const text = readFileSync(new URL("./fixtures/field-2026-11-27/throw-5.csv", import.meta.url), "utf8");
+  const { series } = analyse(parseCapturedText(text).rows, { radiusMm: DEFAULT_RADIUS_MM });
+  const midFlight = series.estRpm.filter((value, i) => series.t[i] >= 1.4 && series.t[i] < 1.6).sort((a, b) => a - b);
+  within(midFlight[midFlight.length >> 1], 650, 13);
 });

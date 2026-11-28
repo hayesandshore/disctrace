@@ -3,11 +3,11 @@
 // the disc. Nothing here touches Bluetooth.
 
 import { HEADER_9, HEADER_12 } from "./protocol.js";
+import { G, DEFAULT_OFFSET_G } from "./metrics.js";
 
-const G = 9.80665;
 const RPM_PER_RAD_S = 30 / Math.PI;
 const WARN_RAD_S = (1900 * Math.PI) / 180;       // firmware flags the gyro here (316.7 RPM)
-const GYRO_FULL_SCALE = (2000 * Math.PI) / 180;  // gyro cannot read past this (333.3 RPM)
+const GYRO_FULL_SCALE = 40.0288;                 // the raw gyro reading stops here (2,294 dps, 382 RPM)
 
 const clamp = (value, limit) => Math.max(-limit, Math.min(limit, value));
 
@@ -27,25 +27,31 @@ function motion(kind, t) {
     let rpm = 0;
     if (t >= -0.08 && t < 0.1333) rpm = (t + 0.08) * 1125;
     else if (t >= 0.1333) rpm = 240 * Math.exp(-(t - 0.1333) / 1.8);
-    return { rpm: rpm < 3 ? 0 : rpm, push: 0, wobble: 0, lift: 1, impact: 0 };
+    return { rpm: rpm < 3 ? 0 : rpm, push: 0, wobble: 0, lift: 1, impact: 0, drag: 0, turned: 0 };
   }
   // A backhand throw: pull, release at 0.12 s, about 3.5 s of flight, landing.
   const release = 0.12;
   const landing = 3.6;
-  if (t < 0) return { rpm: t > -0.05 ? (t + 0.05) * 1800 : 0, push: 0, wobble: 0, lift: 1, impact: 0 };
+  if (t < 0) return { rpm: t > -0.05 ? (t + 0.05) * 1800 : 0, push: 0, wobble: 0, lift: 1, impact: 0, drag: 0, turned: 0 };
   if (t < release) {
     const phase = t / release;
-    return { rpm: 90 + 1060 * phase, push: 22 * Math.sin(Math.PI * phase), wobble: 0, lift: 1, impact: 0 };
+    return { rpm: 90 + 1060 * phase, push: 22 * Math.sin(Math.PI * phase), wobble: 0, lift: 1, impact: 0, drag: 0, turned: 0 };
   }
   if (t < landing) {
     const flight = t - release;
-    return { rpm: 1150 * Math.exp(-flight / 14), push: 0, wobble: 1.2 * Math.exp(-flight / 0.8), lift: 0.9, impact: 0 };
+    return {
+      rpm: 1150 * Math.exp(-flight / 14), push: 0, wobble: 1.2 * Math.exp(-flight / 0.8), lift: 0.9, impact: 0,
+      // Air drag fades as the disc slows. `turned` is how far the disc has
+      // turned since release, in radians: drag stays put while the sensor turns.
+      drag: 0.75 * Math.exp(-flight / 1.6),
+      turned: (1150 / RPM_PER_RAD_S) * 14 * (1 - Math.exp(-flight / 14)),
+    };
   }
   const after = t - landing;
   const atLanding = 1150 * Math.exp(-(landing - release) / 14);
   return {
     rpm: after < 0.25 ? atLanding * (1 - after / 0.25) : 0,
-    push: 0, wobble: 0, lift: 1,
+    push: 0, wobble: 0, lift: 1, drag: 0, turned: 0,
     impact: after < 0.005 ? 1 : after < 0.015 ? 0.5 : 0,
   };
 }
@@ -60,15 +66,17 @@ export function simulateCapture(kind, { windowMs, columns, trueRadiusMm, seed = 
   let limited = false;
   for (let ms = -300; ms <= windowMs; ms += 10) {
     const t = ms / 1000;
-    const { rpm, push, wobble, lift, impact } = motion(kind, t);
+    const { rpm, push, wobble, lift, impact, drag, turned } = motion(kind, t);
     const spin = rpm / RPM_PER_RAD_S;
     const pull = (spin * spin * radiusM) / G;       // inward pull at the sensor, in g
-    // ADXL375: +/-200 g, 0.049 g steps, with a resting offset on each axis.
+    // ADXL375: +/-200 g, 0.049 g steps, with the real pod's resting offset on
+    // each axis. Whatever holds the disc up, the table or the air, reads as
+    // negative z on this board.
     const step = (value) => clamp(Math.round(value / 0.049) * 0.049, 200);
-    const ax = step(0.35 - 0.6 * pull + push + 35 * impact + noise(0.03));
-    const ay = step(-0.2 + 0.8 * pull - 50 * impact + noise(0.03));
-    const az = step(0.1 + lift + 60 * impact + noise(0.03));
-    // LSM6DS3TR-C: gyro saturates at 2000 dps, accelerometer at +/-16 g.
+    const ax = step(DEFAULT_OFFSET_G.ax - 0.6 * pull + push + drag * Math.cos(turned) + 35 * impact + noise(0.03));
+    const ay = step(DEFAULT_OFFSET_G.ay + 0.8 * pull - drag * Math.sin(turned) - 50 * impact + noise(0.03));
+    const az = step(DEFAULT_OFFSET_G.az - lift - 60 * impact + noise(0.03));
+    // LSM6DS3TR-C: the gyro's raw reading stops at 2,294 dps, the accelerometer at +/-16 g.
     const gz = clamp(spin, GYRO_FULL_SCALE) + noise(0.002);
     const gx = wobble * Math.sin(2 * Math.PI * 7 * t) + noise(0.002);
     const gy = wobble * Math.cos(2 * Math.PI * 7 * t) + noise(0.002);

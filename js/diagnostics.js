@@ -1,7 +1,7 @@
 // Words and checks for the diagnostics console. Pure: no DOM and no Bluetooth
 // calls, so every line the console can print is testable.
 
-export const SITE_VERSION = "2026-11-24 wifi and usb";
+export const SITE_VERSION = "2026-11-28 throw type and distance";
 
 const NUS = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
 const CIRCUITPYTHON_SERVICES = [

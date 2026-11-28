@@ -1,0 +1,301 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+import { G, DEFAULT_OFFSET_G } from "../js/metrics.js";
+import { HEADER_9, parseCapturedText } from "../js/protocol.js";
+import { simulateCapture } from "../js/transport-sim.js";
+import { analyseFlight, DEFAULT_DRAG_CONSTANT } from "../js/flight.js";
+
+const RAD_PER_RPM = Math.PI / 30;
+const GYRO_CLIP_RAD_S = 40.03;        // where the raw gyro reading stops
+const GYRO_FLAG_RAD_S = (1900 * Math.PI) / 180;
+const OFFSET = DEFAULT_OFFSET_G;
+
+const within = (actual, expected, tolerance, what = "value") =>
+  assert.ok(Math.abs(actual - expected) <= tolerance, `${what}: ${actual} is not within ${tolerance} of ${expected}`);
+
+/** A throw as the pod would record it, in the sensor's own frame.
+ *  - Before the pull the disc is held still.
+ *  - The pull ramps the in-plane reading up to `pullG` and the spin up to `spinRpm`.
+ *  - In flight the sensor feels the spin's inward pull (fixed in its frame),
+ *    air drag (fixed in space, so it circles at minus the spin rate) and lift
+ *    along z. Gravity is not felt in flight.
+ *  - Landing is one hard sample, then the disc lies still. */
+function throwCapture({
+  spinRpm = 600, radiusMm = 26.8, releaseMs = 200, flightMs = 2500, pullMs = 120, pullG = 22,
+  dragG = () => 0.2, liftG = -0.7, from = -300, to = 5000, stepMs = 10, offset = OFFSET, restZ = -1,
+  landingG = 20,
+} = {}) {
+  const w = spinRpm * RAD_PER_RPM;
+  const centripetal = (w * w * radiusMm) / 1000 / G;
+  const landMs = releaseMs + flightMs;
+  const rows = [];
+  for (let t = from; t <= to; t += stepMs) {
+    let ax = offset.ax;
+    let ay = offset.ay;
+    let az = offset.az + restZ;
+    let gz = 0;
+    if (t >= releaseMs - pullMs && t < releaseMs) {
+      const part = (t - (releaseMs - pullMs)) / pullMs;
+      ax += -0.42 * pullG * part;
+      ay += -0.91 * pullG * part;
+      gz = w * part;
+      az = offset.az + (typeof liftG === "function" ? liftG(0) : liftG) * part;
+    } else if (t >= releaseMs && t < landMs) {
+      const s = (t - releaseMs) / 1000;
+      const drag = dragG(s);
+      const phase = -w * s;
+      ax += -0.42 * centripetal + drag * Math.cos(phase);
+      ay += -0.91 * centripetal + drag * Math.sin(phase);
+      az = offset.az + (typeof liftG === "function" ? liftG(s) : liftG);
+      gz = w;
+    } else if (t >= landMs && t < landMs + stepMs) {
+      az = offset.az - landingG;
+      ax += 6;
+    }
+    const clipped = Math.max(-GYRO_CLIP_RAD_S, Math.min(GYRO_CLIP_RAD_S, gz));
+    const nearLimit = Math.abs(clipped) >= GYRO_FLAG_RAD_S;
+    rows.push({
+      t, ax, ay, az, gx: 0, gy: 0, gz: clipped,
+      rpm: nearLimit ? null : clipped / RAD_PER_RPM, nearLimit, imu: null,
+    });
+  }
+  return rows;
+}
+
+// Finding the flight -----------------------------------------------------------------
+
+test("finds the release and the landing of a throw", () => {
+  const flight = analyseFlight(throwCapture({ releaseMs: 200, flightMs: 2500 }), { radiusMm: 26.8 });
+  assert.equal(flight.found, true);
+  assert.equal(flight.complete, true);
+  within(flight.releaseS, 0.2, 0.03, "release");
+  within(flight.landS, 2.7, 0.02, "landing");
+  within(flight.flightS, 2.5, 0.04, "flight time");
+});
+
+test("a throw late in the recording is still found", () => {
+  const flight = analyseFlight(throwCapture({ releaseMs: 2500, flightMs: 2000 }), { radiusMm: 26.8 });
+  within(flight.releaseS, 2.5, 0.03, "release");
+  within(flight.flightS, 2.0, 0.04, "flight time");
+});
+
+test("a recording where the disc was only held finds no throw", () => {
+  const rows = throwCapture({ releaseMs: 9000 });   // the pull never starts inside the recording
+  assert.deepEqual(analyseFlight(rows, { radiusMm: 26.8 }), { found: false });
+});
+
+test("a gentle hand spin is not called a throw", () => {
+  const rows = throwCapture({ spinRpm: 124, pullG: 2.9, flightMs: 600 });
+  assert.equal(analyseFlight(rows, { radiusMm: 26.8 }).found, false);
+});
+
+test("a capture too short to hold a throw finds none and does not fail", () => {
+  assert.deepEqual(analyseFlight([], { radiusMm: 26.8 }), { found: false });
+  assert.deepEqual(analyseFlight(throwCapture().slice(0, 3), { radiusMm: 26.8 }), { found: false });
+});
+
+test("a recording that ends in mid-flight is marked incomplete and runs to its last row", () => {
+  const rows = throwCapture({ releaseMs: 200, flightMs: 6000, to: 3000 });
+  const flight = analyseFlight(rows, { radiusMm: 26.8 });
+  assert.equal(flight.found, true);
+  assert.equal(flight.complete, false);
+  within(flight.landS, 3.0, 0.011, "end of recording");
+});
+
+test("flight is timed from the rows' own clock, so a slower sample rate still works", () => {
+  const flight = analyseFlight(throwCapture({ stepMs: 20, flightMs: 2400 }), { radiusMm: 26.8 });
+  within(flight.flightS, 2.4, 0.06, "flight time");
+});
+
+// Spin -----------------------------------------------------------------------------------
+
+test("spin at release and at landing come from the accelerometer, offset removed", () => {
+  const flight = analyseFlight(throwCapture({ spinRpm: 680 }), { radiusMm: 26.8 });
+  within(flight.spinReleaseRpm, 680, 7, "spin at release");
+  within(flight.spinLandRpm, 680, 7, "spin at landing");
+});
+
+test("air drag circling in the sensor's frame does not disturb the spin reading", () => {
+  const flight = analyseFlight(throwCapture({ spinRpm: 400, dragG: () => 0.35 }), { radiusMm: 26.8 });
+  within(flight.spinReleaseRpm, 400, 4, "spin at release");
+});
+
+test("spin direction is the sign of gyro z during the flight", () => {
+  assert.equal(analyseFlight(throwCapture({ spinRpm: 600 }), { radiusMm: 26.8 }).spinSign, 1);
+  assert.equal(analyseFlight(throwCapture({ spinRpm: -600 }), { radiusMm: 26.8 }).spinSign, -1);
+});
+
+test("spin at landing is not given when the recording ended first", () => {
+  const flight = analyseFlight(throwCapture({ flightMs: 6000, to: 3000 }), { radiusMm: 26.8 });
+  assert.equal(flight.spinLandRpm, null);
+  within(flight.spinReleaseRpm, 600, 6, "spin at release");
+});
+
+test("a flight the gyro can read gives the sensor's real distance from the centre", () => {
+  const rows = throwCapture({ spinRpm: 350, radiusMm: 31 });     // 350 RPM is under the gyro's raw ceiling
+  const { radius } = analyseFlight(rows, { radiusMm: 26.8 });
+  within(radius.radiusMm, 31, 0.2, "sensor distance");
+  assert.ok(radius.samples >= 100, `only ${radius.samples} samples`);
+});
+
+test("no sensor distance is offered when the gyro was at its ceiling for the whole flight", () => {
+  assert.equal(analyseFlight(throwCapture({ spinRpm: 680 }), { radiusMm: 26.8 }).radius, null);
+});
+
+// Throw type -----------------------------------------------------------------------------
+
+test("positive spin with lift on the usual face is a backhand", () => {
+  const flight = analyseFlight(throwCapture({ spinRpm: 680, liftG: -0.6 }), { radiusMm: 26.8 });
+  assert.equal(flight.type, "backhand");
+  assert.equal(flight.inverted, false);
+});
+
+test("negative spin with lift on the usual face is a forehand", () => {
+  assert.equal(analyseFlight(throwCapture({ spinRpm: -470, liftG: -0.7 }), { radiusMm: 26.8 }).type, "forehand");
+});
+
+test("lift on the opposite face is an overhand, whichever way the disc spins", () => {
+  const tomahawk = analyseFlight(throwCapture({ spinRpm: -500, liftG: 1.0, restZ: 1 }), { radiusMm: 26.8 });
+  assert.equal(tomahawk.type, "overhand");
+  assert.equal(tomahawk.inverted, true);
+  assert.equal(analyseFlight(throwCapture({ spinRpm: 500, liftG: 1.0, restZ: 1 }), { radiusMm: 26.8 }).type, "overhand");
+});
+
+test("a left-handed thrower's backhand and forehand are mirrored", () => {
+  const left = { radiusMm: 26.8, handedness: "left" };
+  assert.equal(analyseFlight(throwCapture({ spinRpm: 680 }), left).type, "forehand");
+  assert.equal(analyseFlight(throwCapture({ spinRpm: -470 }), left).type, "backhand");
+  assert.equal(analyseFlight(throwCapture({ spinRpm: -500, liftG: 1.0 }), left).type, "overhand");
+});
+
+test("a flat throw with little lift just after release is not called an overhand", () => {
+  const lift = (s) => (s < 0.3 ? 0.3 : -0.5);      // as in the 127 ft backhand of 27 Nov
+  assert.equal(analyseFlight(throwCapture({ spinRpm: 680, liftG: lift }), { radiusMm: 26.8 }).type, "backhand");
+});
+
+// Distance -------------------------------------------------------------------------------
+// Air drag shows in the in-plane reading as a force fixed in space. Airspeed is
+// taken as K * sqrt(drag in g) and added up from release to landing.
+
+test("steady drag for the whole flight gives K x sqrt(drag) x flight time", () => {
+  const rows = throwCapture({ spinRpm: 600, dragG: () => 0.25, flightMs: 2500 });
+  const flight = analyseFlight(rows, { radiusMm: 26.8, dragConstant: 28 });
+  within(flight.dragIntegral, 0.5 * 2.5, 0.04, "drag integral");
+  within(flight.distanceM, 28 * 0.5 * 2.5, 1.2, "distance");
+});
+
+test("drag that fades through the flight is added up as it goes", () => {
+  const rows = throwCapture({ spinRpm: 600, dragG: (s) => (0.6 - 0.1 * s) ** 2, flightMs: 2500 });
+  const flight = analyseFlight(rows, { radiusMm: 26.8, dragConstant: 28 });
+  within(flight.distanceM, 28 * (0.6 * 2.5 - 0.05 * 2.5 ** 2), 1.2, "distance");
+});
+
+test("distance scales with the drag constant, and has a default", () => {
+  const rows = throwCapture({ dragG: () => 0.25 });
+  const base = analyseFlight(rows, { radiusMm: 26.8, dragConstant: 28 }).distanceM;
+  within(analyseFlight(rows, { radiusMm: 26.8, dragConstant: 14 }).distanceM, base / 2, 1e-9, "half the constant");
+  within(analyseFlight(rows, { radiusMm: 26.8 }).distanceM, (base * DEFAULT_DRAG_CONSTANT) / 28, 1e-9, "default constant");
+});
+
+test("drag is read the same whichever way the disc spins", () => {
+  const rows = throwCapture({ spinRpm: -470, dragG: () => 0.16, flightMs: 3000 });
+  within(analyseFlight(rows, { radiusMm: 26.8, dragConstant: 28 }).distanceM, 28 * 0.4 * 3, 1.2, "distance");
+});
+
+test("a wrong sensor-distance setting does not change the distance", () => {
+  const rows = throwCapture({ spinRpm: 680, dragG: (s) => 0.3 - 0.05 * s });
+  const right = analyseFlight(rows, { radiusMm: 26.8 }).distanceM;
+  within(analyseFlight(rows, { radiusMm: 34.6 }).distanceM, right, 0.3, "distance at 34.6 mm");
+  within(analyseFlight(rows, { radiusMm: 20 }).distanceM, right, 0.3, "distance at 20 mm");
+});
+
+test("a recording that ended in mid-flight gives the distance so far", () => {
+  const rows = throwCapture({ releaseMs: 200, flightMs: 6000, to: 3000, dragG: () => 0.25 });
+  const flight = analyseFlight(rows, { radiusMm: 26.8, dragConstant: 28 });
+  within(flight.distanceM, 28 * 0.5 * 2.8, 1.2, "distance so far");
+});
+
+test("a flight too short to read drag from has no distance", () => {
+  const flight = analyseFlight(throwCapture({ flightMs: 600 }), { radiusMm: 26.8 });
+  assert.equal(flight.found, true);
+  assert.equal(flight.distanceM, null);
+});
+
+// Real captures --------------------------------------------------------------------------
+// Six throws from the field test of 27 Nov 2026 (firmware 1.0). The type and
+// distance come from the GPS app used that day; flight time and spin from a
+// separate analysis of the same files, with Throw 8's flight time also read
+// from video (about 3.7 s).
+
+const fieldRows = (n) => parseCapturedText(
+  readFileSync(new URL(`./fixtures/field-2026-11-27/throw-${n}.csv`, import.meta.url), "utf8"),
+).rows;
+const FEET_PER_M = 1 / 0.3048;
+
+const FIELD = [
+  { n: 4, type: "backhand", gpsFt: 60, flightS: 2.07, spinRpm: 390, radiusMm: 26.8 },
+  { n: 5, type: "backhand", gpsFt: 127, flightS: 2.85, spinRpm: 681, radiusMm: null },
+  { n: 6, type: "overhand", gpsFt: 104, flightS: 2.21, spinRpm: 506, radiusMm: null },
+  { n: 7, type: "forehand", gpsFt: 62, flightS: 2.46, spinRpm: 363, radiusMm: 26.7 },
+  { n: 8, type: "forehand", gpsFt: 97, flightS: 3.69, spinRpm: 466, radiusMm: null },
+];
+
+for (const expected of FIELD) {
+  test(`field throw ${expected.n}: ${expected.type}, ${expected.gpsFt} ft`, () => {
+    const flight = analyseFlight(fieldRows(expected.n), { radiusMm: 26.8 });
+    assert.equal(flight.found, true);
+    assert.equal(flight.complete, true);
+    assert.equal(flight.type, expected.type);
+    within(flight.flightS, expected.flightS, 0.03, "flight time");
+    within(flight.spinReleaseRpm, expected.spinRpm, expected.spinRpm * 0.02, "spin at release");
+    within(flight.distanceM * FEET_PER_M, expected.gpsFt, 15, "distance in feet");
+    if (expected.radiusMm === null) assert.equal(flight.radius, null);
+    else within(flight.radius.radiusMm, expected.radiusMm, 0.3, "sensor distance");
+  });
+}
+
+test("field throw 9: the recording ended during the wind-up, so no throw is found", () => {
+  assert.deepEqual(analyseFlight(fieldRows(9), { radiusMm: 26.8 }), { found: false });
+});
+
+test("field throws: a sensor distance of 34.6 mm moves no distance by more than a foot", () => {
+  for (const { n } of FIELD) {
+    const right = analyseFlight(fieldRows(n), { radiusMm: 26.8 }).distanceM;
+    within(analyseFlight(fieldRows(n), { radiusMm: 34.6 }).distanceM * FEET_PER_M, right * FEET_PER_M, 1, `throw ${n}`);
+  }
+});
+
+test("field throw 4 cut off before its landing is incomplete, with a shorter distance", () => {
+  const rows = fieldRows(4).filter((row) => row.t < 4000);     // it landed at 4.57 s
+  const cut = analyseFlight(rows, { radiusMm: 26.8 });
+  assert.equal(cut.complete, false);
+  assert.equal(cut.type, "backhand");
+  assert.ok(cut.distanceM < analyseFlight(fieldRows(4), { radiusMm: 26.8 }).distanceM);
+});
+
+// The simulated pod --------------------------------------------------------------------
+// "Use simulated pod" has to show the same kind of result a real throw does.
+
+const simRows = (kind, options = {}) => parseCapturedText(
+  [HEADER_9, ...simulateCapture(kind, { windowMs: 5000, columns: 9, trueRadiusMm: 26.8, ...options }).rows, "END"].join("\n"),
+).rows;
+
+test("the simulated pod's throw reads as a complete backhand with a believable distance", () => {
+  const flight = analyseFlight(simRows("throw"), { radiusMm: 26.8 });
+  assert.equal(flight.found, true);
+  assert.equal(flight.complete, true);
+  assert.equal(flight.type, "backhand");
+  within(flight.flightS, 3.48, 0.04, "flight time");
+  within(flight.spinReleaseRpm, 1127, 23, "spin at release");
+  assert.ok(flight.distanceM > 30 && flight.distanceM < 90, `distance ${flight.distanceM} m`);
+});
+
+test("the simulated pod's gyro stops where the real one does, so no sensor distance is offered from a fast throw", () => {
+  assert.equal(analyseFlight(simRows("throw"), { radiusMm: 26.8 }).radius, null);
+});
+
+test("the simulated pod's hand spin is not called a throw", () => {
+  assert.equal(analyseFlight(simRows("handspin"), { radiusMm: 26.8 }).found, false);
+});

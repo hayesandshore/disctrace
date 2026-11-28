@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { podView } from "../js/view.js";
+import { podView, flightStats } from "../js/view.js";
 
 const base = {
   link: "connected", pod: "IDLE", summary: null, saved: false, firmware: "1.1", info: null,
@@ -194,4 +194,54 @@ test("a lost USB link says to check the cable, not that the pod is out of range"
   assert.match(v.detail, /cable/);
   assert.doesNotMatch(`${v.title} ${v.detail}`, /range/);
   assert.deepEqual(ids(v), ["disconnect"]);
+});
+
+// The throw page's flight numbers ------------------------------------------------------------
+
+const flight = {
+  found: true, complete: true, releaseS: 0.12, landS: 2.97, flightS: 2.85, spinSign: 1,
+  spinReleaseRpm: 681.2, spinLandRpm: 624.4, radius: null, liftG: -0.41, inverted: false, type: "backhand",
+  dragIntegral: 1.34, distanceM: 38.46,
+};
+const row = (stats, name) => stats.find((stat) => stat.name === name);
+
+test("a complete throw shows its type, distance in feet, flight time and spin", () => {
+  const stats = flightStats(flight);
+  assert.deepEqual(stats.map((stat) => stat.name), ["Throw type", "Estimated distance", "Flight time", "Spin at release"]);
+  assert.equal(row(stats, "Throw type").value, "Backhand");
+  assert.equal(row(stats, "Estimated distance").value, "126 ft");
+  assert.match(row(stats, "Estimated distance").small, /38 m/);
+  assert.equal(row(stats, "Flight time").value, "2.85 s");
+  assert.equal(row(stats, "Spin at release").value, "681 RPM");
+  assert.match(row(stats, "Spin at release").small, /624 RPM at landing/);
+});
+
+test("each throw type says what it was told apart by", () => {
+  assert.match(row(flightStats(flight), "Throw type").small, /spin/);
+  const forehand = row(flightStats({ ...flight, type: "forehand", spinSign: -1 }), "Throw type");
+  assert.equal(forehand.value, "Forehand");
+  const overhand = row(flightStats({ ...flight, type: "overhand", inverted: true }), "Throw type");
+  assert.equal(overhand.value, "Overhand");
+  assert.match(overhand.small, /upside down/);
+});
+
+test("a recording that ended before the landing gives lower bounds, and says why", () => {
+  const stats = flightStats({ ...flight, complete: false, spinLandRpm: null });
+  assert.equal(row(stats, "Estimated distance").value, "At least 126 ft");
+  assert.match(row(stats, "Estimated distance").small, /recording ended/);
+  assert.equal(row(stats, "Flight time").value, "Over 2.85 s");
+  assert.doesNotMatch(row(stats, "Spin at release").small, /landing/);
+});
+
+test("a flight too short for a distance says so instead of showing a number", () => {
+  const stat = row(flightStats({ ...flight, dragIntegral: null, distanceM: null }), "Estimated distance");
+  assert.equal(stat.value, "Too short to estimate");
+});
+
+test("a recording with no throw in it shows one line saying so", () => {
+  const stats = flightStats({ found: false });
+  assert.equal(stats.length, 1);
+  assert.equal(stats[0].name, "Throw");
+  assert.equal(stats[0].value, "None found");
+  assert.match(stats[0].small, /recording/);
 });
