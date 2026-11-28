@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { G, DEFAULT_OFFSET_G } from "../js/metrics.js";
 import { HEADER_9, parseCapturedText } from "../js/protocol.js";
 import { simulateCapture } from "../js/transport-sim.js";
-import { analyseFlight, DEFAULT_DRAG_CONSTANT } from "../js/flight.js";
+import { analyseFlight, tuneDragConstant, DEFAULT_DRAG_CONSTANT, MIN_TUNING_THROWS } from "../js/flight.js";
 
 const RAD_PER_RPM = Math.PI / 30;
 const GYRO_CLIP_RAD_S = 40.03;        // where the raw gyro reading stops
@@ -322,6 +322,39 @@ test("field throw 4 cut off before its landing is incomplete, with a shorter dis
   assert.ok(cut.distanceM < analyseFlight(fieldRows(4), { radiusMm: 26.8 }).distanceM);
 });
 
+// Tuning the distance constant ---------------------------------------------------------
+// Each throw with a measured distance gives its own constant: metres travelled
+// over its drag integral. The page uses the middle one.
+
+test("the tuned constant is the middle of the measured throws' own constants", () => {
+  const samples = [{ dragIntegral: 1, distanceM: 28 }, { dragIntegral: 2, distanceM: 64 }, { dragIntegral: 1, distanceM: 30 }];
+  assert.equal(tuneDragConstant(samples), 30);
+});
+
+test("an even number of measured throws takes the mean of the middle two", () => {
+  const samples = [28, 30, 32, 34].map((distanceM) => ({ dragIntegral: 1, distanceM }));
+  assert.equal(tuneDragConstant(samples), 31);
+});
+
+test("one mistyped distance barely moves the tuned constant", () => {
+  const samples = [28, 30, 32, 300].map((distanceM) => ({ dragIntegral: 1, distanceM }));
+  assert.equal(tuneDragConstant(samples), 31);
+});
+
+test("fewer than three measured throws gives no tuned constant", () => {
+  assert.equal(MIN_TUNING_THROWS, 3);
+  assert.equal(tuneDragConstant([]), null);
+  assert.equal(tuneDragConstant([{ dragIntegral: 1, distanceM: 28 }, { dragIntegral: 1, distanceM: 30 }]), null);
+});
+
+test("throws with no readable drag or no sensible distance are left out of the tuning", () => {
+  const good = [{ dragIntegral: 1, distanceM: 28 }, { dragIntegral: 1, distanceM: 30 }];
+  const bad = [{ dragIntegral: null, distanceM: 40 }, { dragIntegral: 1, distanceM: 0 }, { dragIntegral: 1, distanceM: NaN },
+    { dragIntegral: 0, distanceM: 30 }];
+  assert.equal(tuneDragConstant([...good, ...bad]), null);
+  assert.equal(tuneDragConstant([...good, ...bad, { dragIntegral: 1, distanceM: 32 }]), 30);
+});
+
 // The simulated pod --------------------------------------------------------------------
 // "Use simulated pod" has to show the same kind of result a real throw does.
 
@@ -345,4 +378,11 @@ test("the simulated pod's gyro stops where the real one does, so no sensor dista
 
 test("the simulated pod's hand spin is not called a throw", () => {
   assert.equal(analyseFlight(simRows("handspin"), { radiusMm: 26.8 }).found, false);
+});
+
+test("field throws: tuning on the five GPS distances lands close to the built-in constant", () => {
+  const samples = FIELD.map(({ n, gpsFt }) => ({
+    dragIntegral: analyseFlight(fieldRows(n), { radiusMm: 26.8 }).dragIntegral, distanceM: gpsFt / FEET_PER_M,
+  }));
+  within(tuneDragConstant(samples), DEFAULT_DRAG_CONSTANT, 0.5, "tuned constant");
 });

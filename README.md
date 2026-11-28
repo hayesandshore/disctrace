@@ -74,6 +74,8 @@ When a capture holds a throw, the throw page shows five more numbers above the c
 - **Spin at release.** From the accelerometer, a moment after the disc leaves the hand. The gyro stops at 317 RPM; this reading does not. The sensor's own ceiling of 200 g is reached at about 2,580 RPM.
 - **Time in air.** Release to the first hard knock.
 
+**Measured distance.** Each throw has a box for the distance measured by tape or GPS, in feet. It is saved with the throw and the page says how far off its estimate was. Once three throws have one, the page stops using the built-in constant and tunes its own: each measured throw gives a constant, and the middle one is used, so a mistyped number does little harm. Speed uses the same constant. All measured throws are treated as one disc, so start again after moving the pod to a different disc by clearing the old boxes.
+
 A recording that ends before the landing shows "At least" and "Over". A recording with no throw in it says so. The rule for throw type has seen one overhead throw and one thrower, so treat it as a first version.
 
 ## Files

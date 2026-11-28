@@ -8,6 +8,10 @@ import { G, DEFAULT_OFFSET_G } from "./metrics.js";
  *  the Prototype 1 pod on that one disc. Another disc needs its own. */
 export const DEFAULT_DRAG_CONSTANT = 28.7;
 
+/** How many throws need a measured distance before the page trusts its own
+ *  tuning over the built-in constant. */
+export const MIN_TUNING_THROWS = 3;
+
 const RPM_PER_RAD_S = 30 / Math.PI;
 
 // What counts as a throw: a hard in-plane push that leaves the disc spinning.
@@ -265,4 +269,18 @@ export function analyseFlight(rows, {
     releaseSpeedMps: speed.length ? speed[0].mps : null,
     speedMps: rows.map((row) => speedAt(speed, row.t, releaseMs, landMs)),
   };
+}
+
+/** The drag constant that fits throws whose real distance was measured. Each
+ *  sample is { dragIntegral, distanceM }: a throw's own constant is its distance
+ *  over its drag integral, and the middle one is used, so one mistyped distance
+ *  cannot drag the answer away. Null until enough throws have been measured. */
+export function tuneDragConstant(samples) {
+  const own = samples
+    .filter((sample) => sample.dragIntegral > 0 && sample.distanceM > 0)
+    .map((sample) => sample.distanceM / sample.dragIntegral)
+    .sort((a, b) => a - b);
+  if (own.length < MIN_TUNING_THROWS) return null;
+  const mid = own.length >> 1;
+  return own.length % 2 ? own[mid] : (own[mid - 1] + own[mid]) / 2;
 }

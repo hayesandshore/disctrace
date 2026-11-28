@@ -10,9 +10,9 @@ import { SerialTransport } from "./transport-serial.js";
 import { ThrowStore, newId } from "./store.js";
 import { exportedCsv, parseCapturedText } from "./protocol.js";
 import { analyse, DEFAULT_RADIUS_MM } from "./metrics.js";
-import { analyseFlight } from "./flight.js";
+import { analyseFlight, tuneDragConstant, DEFAULT_DRAG_CONSTANT } from "./flight.js";
 import { lineChart, chartGroup } from "./chart.js";
-import { podView, flightStats } from "./view.js";
+import { podView, flightStats, measuredNote, tuningNote } from "./view.js";
 import { ConsoleLog, SITE_VERSION, describeTrace, environmentLines, hintFor, stateChanges } from "./diagnostics.js";
 
 const params = new URLSearchParams(location.search);
@@ -623,6 +623,38 @@ function exportCsv(record) {
 }
 
 // Throw page ---------------------------------------------------------------------------
+// Drag integrals of the throws that have a measured distance, by throw id, so
+// tuning does not re-read every saved capture each time the page is drawn.
+const integrals = new Map();
+
+/** The saved throws whose measured distance can tune the distance constant.
+ *  The whole flight has to be in the recording for a throw to count. */
+function tuningSamples() {
+  const samples = [];
+  for (const record of ui.throws) {
+    if (!(record.measuredFt > 0)) continue;
+    if (!integrals.has(record.id)) {
+      let integral = null;
+      try {
+        const flight = analyseFlight(parseCapturedText(record.csv).rows, { radiusMm: ui.radiusMm });
+        if (flight.found && flight.complete) integral = flight.dragIntegral;
+      } catch { /* a capture that cannot be read simply does not count */ }
+      integrals.set(record.id, integral);
+    }
+    samples.push({ dragIntegral: integrals.get(record.id), distanceM: record.measuredFt * 0.3048 });
+  }
+  return samples;
+}
+
+async function setMeasured(record, text) {
+  const value = Number(text);
+  if (text.trim() === "") delete record.measuredFt;
+  else if (value >= 1 && value <= 1000) record.measuredFt = Math.round(value * 10) / 10;
+  // Anything else is not a distance: drawing the page again puts the old value back.
+  await store.put(record);
+  renderThrow();
+}
+
 function renderThrow() {
   const main = $("#throw");
   if (!ui.open) {
@@ -637,8 +669,12 @@ function renderThrow() {
   // The flight numbers are extra: if they cannot be worked out, the charts and
   // the capture numbers below must still show.
   let flight = null;
+  const samples = tuningSamples();
+  const tuned = tuneDragConstant(samples);
   try {
-    flight = analyseFlight(parsed.rows, { radiusMm: ui.radiusMm, handedness: ui.handedness });
+    flight = analyseFlight(parsed.rows, {
+      radiusMm: ui.radiusMm, handedness: ui.handedness, dragConstant: tuned ?? DEFAULT_DRAG_CONSTANT,
+    });
   } catch (error) {
     say("error", `Could not read the flight in this capture: ${error.message}`);
   }
@@ -685,7 +721,21 @@ function renderThrow() {
     const hand = el("select", { id: "handedness", onchange: (event) => setHandedness(event.target.value) },
       el("option", { value: "right", text: "Right-handed" }), el("option", { value: "left", text: "Left-handed" }));
     hand.value = ui.handedness;
-    flightNote = el("div", { class: "flight-note" }, el("label", { for: "handedness", text: "Thrower" }), hand,
+    const measured = el("input", {
+      id: "measured-ft", type: "number", min: "1", max: "1000", step: "1", inputmode: "decimal",
+      value: record.measuredFt ? String(record.measuredFt) : "",
+      onchange: (event) => setMeasured(record, event.target.value),
+    });
+    const compared = record.measuredFt && !flight.complete
+      ? "Not used for tuning: the recording ended before the landing."
+      : measuredNote({ estimateM: flight.distanceM, measuredFt: record.measuredFt ?? null });
+    flightNote = el("div", {},
+      el("div", { class: "flight-note" }, el("label", { for: "handedness", text: "Thrower" }), hand),
+      el("div", { class: "flight-note" }, el("label", { for: "measured-ft", text: "Measured distance" }), measured,
+        el("span", { text: "ft" }), el("span", { class: "note", id: "measured-note", text: compared })),
+      el("p", { class: "radius-note", id: "tuning-note", text: tuningNote({
+        measured: samples.filter((sample) => sample.dragIntegral > 0).length, tuned: tuned !== null,
+      }) }),
       el("p", { class: "radius-note", text: "Type, distance and speed are estimates, checked so far against five throws of one disc. "
         + "Speed and distance are through the air: wind and a curved flight change them, roll after landing is not counted, "
         + "and speed reads low late in a high, floating throw." }));
