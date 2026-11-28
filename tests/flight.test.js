@@ -25,7 +25,7 @@ const within = (actual, expected, tolerance, what = "value") =>
 function throwCapture({
   spinRpm = 600, radiusMm = 26.8, releaseMs = 200, flightMs = 2500, pullMs = 120, pullG = 22,
   dragG = () => 0.2, liftG = -0.7, from = -300, to = 5000, stepMs = 10, offset = OFFSET, restZ = -1,
-  landingG = 20,
+  landingG = 20, wobble = () => 0, wobbleHz = 8, tilt = [0, 0], rollMs = 0,
 } = {}) {
   const w = spinRpm * RAD_PER_RPM;
   const centripetal = (w * w * radiusMm) / 1000 / G;
@@ -36,6 +36,8 @@ function throwCapture({
     let ay = offset.ay;
     let az = offset.az + restZ;
     let gz = 0;
+    let gx = 0;
+    let gy = 0;
     if (t >= releaseMs - pullMs && t < releaseMs) {
       const part = (t - (releaseMs - pullMs)) / pullMs;
       ax += -0.42 * pullG * part;
@@ -50,14 +52,19 @@ function throwCapture({
       ay += -0.91 * centripetal + drag * Math.sin(phase);
       az = offset.az + (typeof liftG === "function" ? liftG(s) : liftG);
       gz = w;
+      gx = tilt[0] + wobble(s) * Math.cos(2 * Math.PI * wobbleHz * s);
+      gy = tilt[1] + wobble(s) * Math.sin(2 * Math.PI * wobbleHz * s);
     } else if (t >= landMs && t < landMs + stepMs) {
       az = offset.az - landingG;
       ax += 6;
+    } else if (t >= landMs && t < landMs + rollMs) {
+      gz = 5;       // skipping or rolling on the ground
+      gx = 1;
     }
     const clipped = Math.max(-GYRO_CLIP_RAD_S, Math.min(GYRO_CLIP_RAD_S, gz));
     const nearLimit = Math.abs(clipped) >= GYRO_FLAG_RAD_S;
     rows.push({
-      t, ax, ay, az, gx: 0, gy: 0, gz: clipped,
+      t, ax, ay, az, gx, gy, gz: clipped,
       rpm: nearLimit ? null : clipped / RAD_PER_RPM, nearLimit, imu: null,
     });
   }
@@ -281,11 +288,11 @@ const fieldRows = (n) => parseCapturedText(
 const FEET_PER_M = 1 / 0.3048;
 
 const FIELD = [
-  { n: 4, type: "backhand", gpsFt: 60, flightS: 2.07, spinRpm: 390, radiusMm: 26.8, mph: 22 },
-  { n: 5, type: "backhand", gpsFt: 127, flightS: 2.85, spinRpm: 681, radiusMm: null, mph: 37.5 },
-  { n: 6, type: "overhand", gpsFt: 104, flightS: 2.21, spinRpm: 506, radiusMm: null, mph: 34 },
-  { n: 7, type: "forehand", gpsFt: 62, flightS: 2.46, spinRpm: 363, radiusMm: 26.7, mph: 26.5 },
-  { n: 8, type: "forehand", gpsFt: 97, flightS: 3.69, spinRpm: 466, radiusMm: null, mph: 34 },
+  { n: 4, type: "backhand", gpsFt: 60, flightS: 2.07, spinRpm: 390, radiusMm: 26.8, mph: 22, wobble: [219, 28], restS: null, face: null },
+  { n: 5, type: "backhand", gpsFt: 127, flightS: 2.85, spinRpm: 681, radiusMm: null, mph: 37.5, wobble: [419, 17], restS: 1.1, face: "up" },
+  { n: 6, type: "overhand", gpsFt: 104, flightS: 2.21, spinRpm: 506, radiusMm: null, mph: 34, wobble: [568, 385], restS: 1.79, face: "down" },
+  { n: 7, type: "forehand", gpsFt: 62, flightS: 2.46, spinRpm: 363, radiusMm: 26.7, mph: 26.5, wobble: [790, 50], restS: 1.59, face: "up" },
+  { n: 8, type: "forehand", gpsFt: 97, flightS: 3.69, spinRpm: 466, radiusMm: null, mph: 34, wobble: [826, 13], restS: null, face: null },
 ];
 
 for (const expected of FIELD) {
@@ -298,6 +305,11 @@ for (const expected of FIELD) {
     within(flight.spinReleaseRpm, expected.spinRpm, expected.spinRpm * 0.02, "spin at release");
     within(flight.distanceM * FEET_PER_M, expected.gpsFt, 15, "distance in feet");
     within(flight.releaseSpeedMps * MPH_PER_MPS, expected.mph, 1.5, "speed after release in mph");
+    within(flight.wobble.releaseDps, expected.wobble[0], expected.wobble[0] * 0.08, "wobble at release");
+    within(flight.wobble.landDps, expected.wobble[1], Math.max(5, expected.wobble[1] * 0.08), "wobble before landing");
+    assert.equal(flight.landing.face, expected.face);
+    if (expected.restS === null) assert.equal(flight.landing.restS, null);
+    else within(flight.landing.restS, expected.restS, 0.1, "time to rest");
     if (expected.radiusMm === null) assert.equal(flight.radius, null);
     else within(flight.radius.radiusMm, expected.radiusMm, 0.3, "sensor distance");
   });
@@ -320,6 +332,62 @@ test("field throw 4 cut off before its landing is incomplete, with a shorter dis
   assert.equal(cut.complete, false);
   assert.equal(cut.type, "backhand");
   assert.ok(cut.distanceM < analyseFlight(fieldRows(4), { radiusMm: 26.8 }).distanceM);
+});
+
+// Wobble ---------------------------------------------------------------------------------
+// Off-axis turning seen by gyro x and y. A steady reading there is only the
+// board sitting a few degrees off the spin axis, and is taken out.
+
+const DEG_PER_RAD = 180 / Math.PI;
+
+test("wobble at release is the off-axis turning rate with the steady tilt taken out", () => {
+  const flight = analyseFlight(throwCapture({ spinRpm: 600, wobble: () => 6, tilt: [2, -3] }), { radiusMm: 26.8 });
+  within(flight.wobble.releaseDps, 6 * DEG_PER_RAD, 18, "wobble rate");
+  // A flat disc wobbling at w_t while spinning at w_s is tilted by atan(w_t / 2 w_s).
+  within(flight.wobble.releaseDeg, Math.atan(6 / (2 * 600 * RAD_PER_RPM)) * DEG_PER_RAD, 0.2, "wobble angle");
+});
+
+test("a wobble that dies away reports when it settled", () => {
+  const flight = analyseFlight(throwCapture({ wobble: (s) => 10 * Math.exp(-s / 0.3) }), { radiusMm: 26.8 });
+  within(flight.wobble.settleS, 0.55, 0.2, "settling time");
+  assert.ok(flight.wobble.landDps < 20, `still ${flight.wobble.landDps} deg/s at landing`);
+});
+
+test("a wobble that lasts the whole flight has no settling time", () => {
+  const flight = analyseFlight(throwCapture({ wobble: () => 6 }), { radiusMm: 26.8 });
+  assert.equal(flight.wobble.settleS, null);
+  within(flight.wobble.landDps, 6 * DEG_PER_RAD, 18, "wobble before landing");
+});
+
+test("a clean release reads next to no wobble and settles at once", () => {
+  const flight = analyseFlight(throwCapture({ tilt: [2, -3] }), { radiusMm: 26.8 });
+  assert.ok(flight.wobble.releaseDps < 5, `wobble ${flight.wobble.releaseDps}`);
+  assert.ok(flight.wobble.settleS <= 0.2, `settled at ${flight.wobble.settleS}`);
+});
+
+// Landing --------------------------------------------------------------------------------
+
+test("landing reports how hard the disc hit, and when and which way up it came to rest", () => {
+  const { landing } = analyseFlight(throwCapture({ landingG: 20, rollMs: 800 }), { radiusMm: 26.8 });
+  within(landing.peakG, 20.9, 0.5, "hardest knock");
+  within(landing.restS, 0.8, 0.06, "time to rest");
+  assert.equal(landing.face, "up");
+});
+
+test("a disc that comes to rest upside down says so", () => {
+  const { landing } = analyseFlight(throwCapture({ liftG: 1.0, restZ: 1, rollMs: 300 }), { radiusMm: 26.8 });
+  assert.equal(landing.face, "down");
+});
+
+test("a disc still moving when the recording ends has no time to rest and no face", () => {
+  const { landing } = analyseFlight(throwCapture({ flightMs: 2500, rollMs: 9000 }), { radiusMm: 26.8 });
+  assert.equal(landing.restS, null);
+  assert.equal(landing.face, null);
+  assert.ok(landing.peakG > 15);
+});
+
+test("there are no landing details when the recording ended in mid-flight", () => {
+  assert.equal(analyseFlight(throwCapture({ flightMs: 6000, to: 3000 }), { radiusMm: 26.8 }).landing, null);
 });
 
 // Tuning the distance constant ---------------------------------------------------------
