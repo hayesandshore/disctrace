@@ -31,7 +31,7 @@ The trigger, the capture and the CSV are the same as 1.0.2: nine columns, five s
 
 The page the pod serves is the copy in its `www` folder. A change to the website on GitHub does not reach it. After the website changes, build the package again and copy the new `www` folder over the old one. `code.py` can stay as it is.
 
-The page's version is the first line of its diagnostics console, for example `2026-11-28 live numbers`.
+The page's version is the first line of its diagnostics console, for example `2026-11-28 live charts`.
 
 ## Live numbers (firmware 2.2.0, a test)
 
@@ -45,7 +45,7 @@ Firmware 2.2.0 is 2.1.0 with one addition: the page can read the rows of a throw
 
 1. **Switch off.** Arm, spin the disc by hand, download. This should behave exactly as on 2.1.0. Note **Longest gap**.
 2. **Switch on, at the bench.** Arm, spin by hand, and watch the live card: it should say Recording, then Recording ended, and the throw should save by itself. A hand spin is not a throw, so no numbers are expected. Note **Longest gap** again.
-3. **Switch on, a real throw, phone close to the flight.** The card should show the throw type and spin about half a second after release, the speed a little later, and the landing. The console gets a line starting `Live:`.
+3. **Switch on, a real throw, phone close to the flight.** The card should show the throw type and spin about half a second after release, the speed a little later, and the landing, with two charts under the numbers drawing speed and spin as the disc flies. The console gets a line starting `Live:`.
 4. **The same throw with the switch off**, for a Longest gap to compare.
 
 **What to look for.**

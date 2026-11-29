@@ -141,6 +141,7 @@ ul, ol { padding: 0; list-style: none; }
 .live-facts div { font-size: 15px; padding: 9px 0; }
 .live-facts dd { font-size: 17px; }
 .live-note { margin-top: 10px; }
+.live-charts .chart { padding-top: 14px; margin-top: 14px; }
 
 .progress { margin-top: 14px; }
 .progress-track { height: 8px; border-radius: 4px; background: var(--hairline); overflow: hidden; }
