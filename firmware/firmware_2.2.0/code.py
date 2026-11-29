@@ -82,7 +82,7 @@ COMMANDS = "ARM STATUS DUMP CANCEL INFO BENCH"
 STATES = ("IDLE", "ARMED", "RECORDING", "READY", "SENSOR_ERROR")  # Their places are the numbers a peek sends.
 PEEK_HEAD = "<BBHIII"  # format 1, state, capture number, first row sent, rows held, trigger time in us
 PEEK_ROWS = 64         # Most rows in one peek: under 2 kB, so it is sent in one or two steps.
-LIVE_MARGIN_NS = 5_000_000  # While a live capture records, a network step starts only this long before the next sample or earlier.
+LIVE_MARGIN_NS = 5_000_000  # While a live capture records, a network step starts only if the next sample is at least this far off.
 
 SSID = "DGT-1"
 WEB_ROOT = "www"            # The page files, in a folder next to this file.
