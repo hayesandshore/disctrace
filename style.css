@@ -131,6 +131,16 @@ ul, ol { padding: 0; list-style: none; }
 .pod-facts dd { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
 .pod-actions { display: grid; gap: 8px; margin-top: 16px; }
 .pod-problem { margin-top: 12px; }
+.live-switch { display: flex; gap: 8px; align-items: center; margin-top: 14px; font-size: 14px; color: var(--ink-2); }
+.live-switch input { width: 18px; height: 18px; margin: 0; }
+
+/* Live numbers while the pod records (firmware 2.2). */
+.live[hidden] { display: none; }
+.live-title { font-size: 20px; line-height: 1.2; font-weight: 650; letter-spacing: -0.01em; }
+.live-facts { margin-top: 12px; }
+.live-facts div { font-size: 15px; padding: 9px 0; }
+.live-facts dd { font-size: 17px; }
+.live-note { margin-top: 10px; }
 
 .progress { margin-top: 14px; }
 .progress-track { height: 8px; border-radius: 4px; background: var(--hairline); overflow: hidden; }

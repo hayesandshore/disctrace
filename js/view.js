@@ -28,7 +28,7 @@ function summaryFacts(summary) {
 
 /** Returns { tone, title, detail, facts, progress, primary, secondary }. */
 export function podView({
-  state, sim, bluetooth, wifi = false, usb = false, via = null, confirmDiscard, failure, choosing = false,
+  state, sim, bluetooth, wifi = false, usb = false, via = null, confirmDiscard, failure, choosing = false, live = false,
 }) {
   const view = { tone: "offline", title: "", detail: "", facts: [], progress: null, primary: null, secondary: [] };
 
@@ -103,6 +103,8 @@ export function podView({
       view.tone = "armed";
       view.title = "Armed. Ready to throw";
       view.detail = "Recording starts when the pod feels the throw, and carries on if this device goes out of range.";
+      // live: this page is reading the rows as they are recorded (firmware 2.2).
+      if (live) view.detail += " Live numbers are on: they only show while this device is in Wi-Fi reach of the disc.";
       if (sim) {
         view.secondary.push({ id: "sim-throw", label: "Simulate a throw" }, { id: "sim-handspin", label: "Simulate a hand spin" });
       }
@@ -115,6 +117,9 @@ export function podView({
       const seconds = state.info?.windowS ?? (state.firmware === "1.0" ? 5 : null);
       view.detail = "The pod is busy capturing and answers nothing until it finishes"
         + (seconds ? `, about ${SECONDS[seconds] ?? seconds} seconds.` : ".");
+      if (live) {
+        view.detail = "The pod is recording. Live numbers show below, and the throw is saved by itself when the recording ends.";
+      }
       break;
     }
     case "READY":
@@ -248,6 +253,56 @@ export function flightStats(flight) {
     wobbleStat(flight),
     ...(flight.landing ? [landingStat(flight.landing)] : []),
   ];
+}
+
+/** The live card: what can be said while the throw is still being recorded.
+ *  pod: the pod's state as the live rows give it. flight: flight.js's reading
+ *  of the rows so far, or null before any rows. Returns { title, note, rows }
+ *  with rows of { name, value }. Nothing is claimed before it can be read:
+ *  type and spin need half a second of flight, speed and distance 0.8 s. */
+export function liveStats({ pod, flight }) {
+  if (!flight?.found) {
+    if (pod === "ARMED") {
+      return { title: "Waiting for the throw", note: "The numbers show here while the disc is in the air.", rows: [] };
+    }
+    if (pod === "RECORDING") return { title: "Recording", note: "Reading the throw.", rows: [] };
+    return { title: "Recording ended", note: "No throw was found in the live rows.", rows: [] };
+  }
+  const recording = pod === "RECORDING";
+  const pending = recording ? "Working it out" : "Too short to estimate";
+  let time = `${flight.flightS.toFixed(2)} s`;
+  let distance = flight.distanceM === null ? pending : `${whole(flight.distanceM * FEET_PER_M)} ft`;
+  if (!flight.complete) {
+    time = recording ? `${flight.flightS.toFixed(1)} s so far` : `Over ${time}`;
+    if (flight.distanceM !== null) distance = recording ? `${distance} so far` : `At least ${distance}`;
+  }
+  return {
+    title: flight.complete ? "Landed" : recording ? "In the air" : "Recording ended in flight",
+    note: "Speed and distance are estimates from air drag, from the rows so far.",
+    rows: [
+      { name: "Throw type", value: TYPE[flight.type].value },
+      { name: "Spin at release", value: flight.spinReleaseRpm === null ? "Not read" : `${whole(flight.spinReleaseRpm)} RPM` },
+      {
+        name: "Speed at release",
+        value: flight.releaseSpeedMps === null ? pending : `${whole(flight.releaseSpeedMps * MPH_PER_MPS)} mph`,
+      },
+      { name: "Time in air", value: time },
+      { name: "Distance", value: distance },
+    ],
+  };
+}
+
+/** One line for the diagnostics console when a live throw ends: how many
+ *  requests for rows the pod answered, and how long after the release each
+ *  number first showed (null if it never did). */
+export function liveSummary({ answers, misses, typeAfterS, speedAfterS }) {
+  if (!answers) return `Live: the pod answered none of ${misses} requests.`;
+  const counts = `Live: ${answers} answers, ${misses} missed.`;
+  if (typeAfterS === null) return `${counts} No throw was found in the live rows.`;
+  const type = `Type and spin showed ${typeAfterS.toFixed(1)} s after release`;
+  return speedAfterS === null
+    ? `${counts} ${type}; speed did not show.`
+    : `${counts} ${type}, speed ${speedAfterS.toFixed(1)} s after.`;
 }
 
 /** What the throw page says beside the measured-distance box. */

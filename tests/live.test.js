@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { decodePeek, LiveCapture, LiveFeed } from "../js/live.js";
+import { decodePeek, LiveCapture, LiveFeed, noteTiming } from "../js/live.js";
 
 // One answer to GET /api/peek?from=28, taken from firmware 2.2.0 running in its
 // simulator just after a trigger, and the same nine rows as its DUMP wrote them.
@@ -310,4 +310,25 @@ test("a pod armed again while the feed runs is followed onto the new capture", a
   pod.held = 7;
   await until(() => feed.capture.rows.length === 7, "its rows");
   feed.stop();
+});
+
+// How soon each number showed ------------------------------------------------------------------
+test("nothing is timed until a throw is read from the rows", () => {
+  const start = { typeAfterS: null, speedAfterS: null };
+  assert.deepEqual(noteTiming(start, null, 300), start);
+  assert.deepEqual(noteTiming(start, { found: false }, 300), start);
+});
+
+test("the first reading of a throw is timed from its release, by the newest row", () => {
+  const timing = noteTiming({ typeAfterS: null, speedAfterS: null }, { found: true, releaseS: 0.12, releaseSpeedMps: null }, 650);
+  assert.ok(Math.abs(timing.typeAfterS - 0.53) < 1e-9);
+  assert.equal(timing.speedAfterS, null);
+});
+
+test("speed is timed when it first has a value, and first times are kept", () => {
+  let timing = noteTiming({ typeAfterS: null, speedAfterS: null }, { found: true, releaseS: 0.12, releaseSpeedMps: null }, 650);
+  timing = noteTiming(timing, { found: true, releaseS: 0.12, releaseSpeedMps: 16.8 }, 960);
+  timing = noteTiming(timing, { found: true, releaseS: 0.12, releaseSpeedMps: 16.8 }, 2400);
+  assert.ok(Math.abs(timing.typeAfterS - 0.53) < 1e-9);
+  assert.ok(Math.abs(timing.speedAfterS - 0.84) < 1e-9);
 });

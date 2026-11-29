@@ -12,11 +12,17 @@ import { exportedCsv, parseCapturedText } from "./protocol.js";
 import { analyse, DEFAULT_RADIUS_MM } from "./metrics.js";
 import { analyseFlight, tuneDragConstant, DEFAULT_DRAG_CONSTANT } from "./flight.js";
 import { lineChart, chartGroup } from "./chart.js";
-import { podView, flightStats, measuredNote, tuningNote, historyLine, triggerNote } from "./view.js";
+import {
+  podView, flightStats, measuredNote, tuningNote, historyLine, triggerNote, liveStats, liveSummary,
+} from "./view.js";
+import { LiveFeed, noteTiming } from "./live.js";
 import { ConsoleLog, SITE_VERSION, describeTrace, environmentLines, hintFor, stateChanges } from "./diagnostics.js";
 
 const params = new URLSearchParams(location.search);
 const SIM_SPEED = Number(params.get("simspeed")) || 3;   // the simulated pod runs a little fast
+// The simulated Wi-Fi pod runs in real time unless the address says otherwise,
+// so its live numbers come at the pace a real throw's would.
+const SIM_LIVE_SPEED = Number(params.get("simspeed")) || 1;
 const GYRO_LIMIT_RPM = 316.7;
 // True when the pod itself served this page over its Wi-Fi network. The pod is
 // then reached at the page's own address, and Bluetooth is not used.
@@ -32,6 +38,7 @@ const USB = !WIFI && SerialTransport.supported && window.isSecureContext;
 // offset removed, so they are left behind and the field-calibrated default applies.
 const RADIUS_KEY = "disctrace.radiusMm.v2";
 const HANDEDNESS_KEY = "disctrace.handedness";
+const LIVE_KEY = "disctrace.live";
 
 const client = new PodClient();
 const store = new ThrowStore();
@@ -44,9 +51,13 @@ const ui = {
   failure: null,          // why the last download failed
   message: null,          // why the last command failed
   busy: false,
-  simFirmware: "1.1",
+  simFirmware: "2.2",
   radiusMm: loadRadius(),
   handedness: loadHandedness(),
+  live: loadLive(),       // the switch: read the rows while the pod records (firmware 2.2)
+  liveView: null,         // what the live card shows, or null when there is none
+  liveTiming: { typeAfterS: null, speedAfterS: null },
+  liveWatched: false,     // the live rows showed this capture being recorded
 };
 window.disctrace = { client, store, ui };   // handle for debugging from the console
 
@@ -89,6 +100,20 @@ function loadHandedness() {
   } catch {
     return "right";
   }
+}
+
+function loadLive() {
+  try {
+    return localStorage.getItem(LIVE_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
+function saveLive(value) {
+  try {
+    localStorage.setItem(LIVE_KEY, value ? "on" : "off");
+  } catch { /* private browsing: the switch still works for this visit */ }
 }
 
 function saveHandedness(value) {
@@ -349,11 +374,100 @@ async function arm(confirmed) {
     return;
   }
   ui.failure = null;
+  const live = ui.live && liveCapable();
   await run(async () => {
-    let result = await client.arm();
-    if (result === "unsaved" && confirmed) result = await client.arm();   // the user already agreed
+    let result = await client.arm({ live });
+    if (result === "unsaved" && confirmed) result = await client.arm({ live });   // the user already agreed
     ui.confirmDiscard = result === "unsaved";
   });
+}
+
+// Live numbers (firmware 2.2) ------------------------------------------------------
+// While the pod is armed or recording, the page asks it for the rows so far a
+// few times a second and runs the usual flight calculation on them.
+
+/** True when the connected pod can send rows while it records and this link can ask for them. */
+function liveCapable() {
+  return client.state.link === "connected" && Boolean(client.state.info?.live) && typeof ui.transport?.peek === "function";
+}
+
+const feed = new LiveFeed({
+  peek: (from) => ui.transport.peek(from),
+  onChange: (capture) => {
+    client.observe(capture.state);            // a recording that has started or ended is news for the panel
+    if (capture.state === "RECORDING" || capture.rows.length) ui.liveWatched = true;
+    let flight = null;
+    if (capture.rows.length) {
+      try {
+        flight = analyseFlight(capture.rows, {
+          radiusMm: ui.radiusMm, handedness: ui.handedness,
+          dragConstant: tuneDragConstant(tuningSamples()) ?? DEFAULT_DRAG_CONSTANT,
+        });
+        ui.liveTiming = noteTiming(ui.liveTiming, flight, capture.rows[capture.rows.length - 1].t);
+      } catch { /* rows that cannot be read yet: the card says what it can */ }
+    }
+    ui.liveView = liveStats({ pod: capture.state, flight });
+    renderLive();
+  },
+});
+
+/** Starts or stops asking for live rows, to match the pod's state and the switch. */
+function syncLive() {
+  const { pod } = client.state;
+  const want = ui.live && liveCapable() && (pod === "ARMED" || pod === "RECORDING");
+  if (want && !feed.running) {
+    ui.liveTiming = { typeAfterS: null, speedAfterS: null };
+    ui.liveWatched = false;
+    ui.liveView = liveStats({ pod, flight: null });
+    feed.start();
+    renderLive();
+  } else if (!want) {
+    if (feed.running) {
+      feed.stop();
+      if (ui.liveWatched) say("note", liveSummary({ answers: feed.answers, misses: feed.misses, ...ui.liveTiming }));
+    }
+    // The card outlives the feed only while the throw it describes waits to be
+    // saved. Cancelled, timed out, disconnected or saved: there is nothing left to show.
+    const waitingToSave = client.state.link === "connected" && pod === "READY" && !client.state.saved;
+    if (ui.liveView && !waitingToSave) {
+      ui.liveView = null;
+      renderLive();
+    }
+  }
+}
+
+/** A recording the live rows followed is downloaded and saved without being
+ *  asked, once. If that fails, the panel offers the usual retry. */
+function saveLiveThrow() {
+  const { state } = client;
+  if (!ui.liveWatched || feed.running || state.link !== "connected" || state.pod !== "READY") return;
+  if (state.saved || state.download || ui.busy) return;
+  ui.liveWatched = false;
+  downloadAndSave();
+}
+
+function setLive(value) {
+  ui.live = value;
+  saveLive(value);
+  syncLive();
+  renderPod();
+}
+
+function renderLive() {
+  const box = $("#live");
+  const view = ui.liveView;
+  box.hidden = !view;
+  if (!view) {
+    box.replaceChildren();
+    return;
+  }
+  const parts = [el("h2", { class: "live-title", text: view.title })];
+  if (view.rows.length) {
+    parts.push(el("dl", { class: "pod-facts live-facts" },
+      ...view.rows.map((row) => el("div", {}, el("dt", { text: row.name }), el("dd", { text: row.value })))));
+  }
+  parts.push(el("p", { class: "note live-note", text: view.note }));
+  box.replaceChildren(...parts);
 }
 
 async function downloadAndSave() {
@@ -379,6 +493,8 @@ async function downloadAndSave() {
     client.markSaved();
     await loadHistory();
     openThrow(record.id, true);
+    ui.liveView = null;           // the throw page now has the whole throw
+    renderLive();
   } catch (error) {
     ui.failure = /[.!?]$/.test(error.message) ? error.message : `${error.message}.`;
   }
@@ -394,7 +510,9 @@ const ACTIONS = {
   "connect-ble": () => connect(newBle()),
   "connect-wifi": () => connect(newWifi()),
   "connect-usb": () => connect(newUsb()),
-  "connect-sim": () => connect(new SimPod({ firmware: ui.simFirmware, speed: SIM_SPEED })),
+  "connect-sim": () => connect(new SimPod({
+    firmware: ui.simFirmware, speed: ui.simFirmware === "2.2" ? SIM_LIVE_SPEED : SIM_SPEED,
+  })),
   arm: () => arm(false),
   cancel: () => run(() => client.cancel()),
   check: () => run(() => client.check()),
@@ -426,6 +544,7 @@ function renderPod() {
     choosing: ui.transport?.kind === "usb" ? (!ui.transport.port && "usb") : ui.transport?.kind === "ble" && !ui.transport.device,
     confirmDiscard: ui.confirmDiscard,
     failure: ui.failure,
+    live: feed.running,
   });
   const pod = $("#pod");
   pod.className = `pod tone-${view.tone}`;
@@ -464,6 +583,16 @@ function renderPod() {
     }));
   }
   if (buttons.length) parts.push(el("div", { class: "pod-actions" }, ...buttons));
+  if (liveCapable()) {
+    // The pod is armed one way or the other, so the switch waits for the next arm.
+    const waiting = state.pod === "ARMED" || state.pod === "RECORDING";
+    parts.push(el("label", { class: "live-switch" },
+      el("input", {
+        type: "checkbox", id: "live-switch", checked: ui.live, disabled: waiting || ui.busy,
+        onchange: (event) => setLive(event.target.checked),
+      }),
+      el("span", { text: "Live numbers during the throw (test)" })));
+  }
   pod.replaceChildren(...parts);
 
   const status = $("#pod-status");
@@ -485,7 +614,7 @@ let toolsKey = "";
 function renderTools() {
   const { state } = client;
   const sim = ui.transport?.kind === "sim";
-  const key = [state.link, state.firmware, state.bench, state.pod, sim, ui.simFirmware].join("|");
+  const key = [state.link, state.firmware, state.bench, state.pod, sim, ui.simFirmware, Boolean(state.info?.live)].join("|");
   if (key === toolsKey) return;
   toolsKey = key;
   const body = $("#tools-body");
@@ -494,7 +623,7 @@ function renderTools() {
   if (state.link === "connected") {
     const info = state.info
       ? `Firmware ${state.info.fw}: ${state.info.cols} columns, ${state.info.windowS} second recording, `
-        + `${state.info.targetHz} samples per second.`
+        + `${state.info.targetHz} samples per second.${state.info.live ? " It can send live numbers during a throw." : ""}`
       : state.firmware === "1.0"
         ? "Firmware 1.0 (it does not answer INFO): nine columns, five second recording."
         : "Checking the firmware.";
@@ -522,6 +651,7 @@ function renderTools() {
   const select = el("select", { id: "sim-firmware", onchange: (event) => {
     ui.simFirmware = event.target.value;
   } },
+  el("option", { value: "2.2", text: "2.2, Wi-Fi with live numbers" }),
   el("option", { value: "1.1", text: "1.1" }),
   el("option", { value: "1.0-drive", text: "1.0, Drive copy" }),
   el("option", { value: "1.0", text: "1.0, handoff ZIP copy" }));
@@ -887,9 +1017,11 @@ client.on("change", () => {
   if (client.state.link === "connecting" && lastState.link !== "connecting") diag.startAttempt();
   for (const change of stateChanges(lastState, client.state)) say("state", change);
   lastState = { ...client.state };
+  syncLive();
   renderConsoleStatus();
   renderPod();
   renderTools();
+  saveLiveThrow();
 });
 client.on("log", appendLog);
 client.on("log", ({ dir, text }) => say({ tx: "send", rx: "recv", info: "note" }[dir], text));

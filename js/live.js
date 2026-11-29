@@ -149,3 +149,16 @@ export class LiveFeed {
     }
   }
 }
+
+/** Notes how long after the release each live number first showed, going by
+ *  the time of the newest row then. `timing` is { typeAfterS, speedAfterS },
+ *  null until each has shown; `flight` is flight.js's reading of the rows so
+ *  far. Returns the timing to keep. */
+export function noteTiming(timing, flight, lastRowMs) {
+  if (!flight?.found) return timing;
+  const afterS = lastRowMs / 1000 - flight.releaseS;
+  return {
+    typeAfterS: timing.typeAfterS ?? afterS,
+    speedAfterS: timing.speedAfterS ?? (flight.releaseSpeedMps === null ? null : afterS),
+  };
+}
