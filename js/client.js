@@ -1,5 +1,5 @@
-// Drives a DGT-1 pod over any transport (Web Bluetooth, Wi-Fi or the simulated pod):
-// connect, STATUS, ARM, CANCEL, DUMP, INFO, BENCH. Keeps what is known about
+// Drives a DGT-1 pod over any transport (Web Bluetooth, Wi-Fi, USB or the simulated pod):
+// connect, STATUS, ARM (or ARM LIVE), CANCEL, DUMP, INFO, BENCH. Keeps what is known about
 // the pod separate from the state of the link, and never sends ARM on its own.
 
 import { LineSplitter, classify, DumpCollector } from "./protocol.js";
@@ -246,14 +246,34 @@ export class PodClient {
   }
 
   /** Resolves "armed", or "unsaved" when the pod wants ARM repeated to discard
-   *  a capture. Call arm() again only after the user has agreed to discard. */
-  async arm() {
-    const kind = await this.request("ARM",
+   *  a capture. Call arm() again only after the user has agreed to discard.
+   *  live: arm with ARM LIVE, so a pod on firmware 2.2 answers requests for
+   *  the rows so far while it records. Only for a pod whose INFO says live. */
+  async arm({ live = false } = {}) {
+    const kind = await this.request(live ? "ARM LIVE" : "ARM",
       (k) => (k.type === "state" && k.state === "ARMED") || k.type === "unsaved" || k.type === "refused");
     if (kind.type === "unsaved") return "unsaved";
     if (kind.type === "refused") throw new Error(`The pod refused to arm (state ${kind.state}).`);
     this.set({ notice: null });
     return "armed";
+  }
+
+  /** What the live rows say the pod is doing. They arrive several times a
+   *  second and STATUS is asked every two, so this can be news. A recording
+   *  that has started is shown at once. Anything that ends the wait is asked
+   *  about properly, so that the summary or the reason comes with it. */
+  observe(pod) {
+    const waiting = this.state.pod === "ARMED" || this.state.pod === "RECORDING";
+    if (this.state.link !== "connected" || !waiting || pod === this.state.pod) return;
+    if (pod === "RECORDING") {
+      this.set({ pod: "RECORDING" });
+    } else if (pod === "READY" || pod === "IDLE" || pod === "SENSOR_ERROR") {
+      if (this.pending || this.dump || this.polling) return;   // already being asked
+      this.polling = true;
+      this.check().catch(() => {}).finally(() => {
+        this.polling = false;
+      });
+    }
   }
 
   async cancel() {

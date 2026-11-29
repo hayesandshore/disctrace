@@ -454,3 +454,55 @@ test("field throws: tuning on the five GPS distances lands close to the built-in
   }));
   within(tuneDragConstant(samples), DEFAULT_DRAG_CONSTANT, 0.5, "tuned constant");
 });
+
+// A capture that is still arriving ------------------------------------------------------------
+// The live card runs the same calculation on the rows so far. These pin what
+// it can say and when, on the five field throws, so a change to the flight
+// detection that would make the live numbers late or wrong shows up here.
+const soFar = (rows, releaseS, afterS) => rows.filter((row) => row.t / 1000 <= releaseS + afterS);
+
+for (const { n } of FIELD) {
+  const rows = fieldRows(n);
+  const whole = analyseFlight(rows, { radiusMm: 26.8 });
+
+  test(`field throw ${n}: nothing is claimed until 0.4 s after release`, () => {
+    for (const afterS of [0, 0.2, 0.4]) {
+      assert.equal(analyseFlight(soFar(rows, whole.releaseS, afterS), { radiusMm: 26.8 }).found, false, `${afterS} s after release`);
+    }
+  });
+
+  test(`field throw ${n}: half a second after release the type and spin are the final ones`, () => {
+    const early = analyseFlight(soFar(rows, whole.releaseS, 0.52), { radiusMm: 26.8 });
+    assert.equal(early.found, true);
+    assert.equal(early.complete, false);
+    assert.equal(early.type, whole.type);
+    within(early.spinReleaseRpm, whole.spinReleaseRpm, 1, "spin at release, RPM");
+    assert.equal(early.releaseSpeedMps, null);       // too little flight yet to read the air drag
+  });
+
+  test(`field throw ${n}: 0.8 s after release the speed is the final one`, () => {
+    const early = analyseFlight(soFar(rows, whole.releaseS, 0.82), { radiusMm: 26.8 });
+    assert.equal(early.complete, false);
+    within(early.releaseSpeedMps, whole.releaseSpeedMps, 0.05, "speed at release, m/s");
+    assert.equal(early.type, whole.type);
+  });
+
+  test(`field throw ${n}: the distance so far grows to the final distance and is final at the landing`, () => {
+    // The drag at the very end of the rows is read from a part-filled window,
+    // so the running figure can sit a foot either side of where it settles.
+    const FOOT = 0.3048;
+    let last = 0;
+    for (let afterS = 0.9; afterS < whole.flightS; afterS += 0.2) {
+      const early = analyseFlight(soFar(rows, whole.releaseS, afterS), { radiusMm: 26.8 });
+      assert.equal(early.complete, false, `${afterS.toFixed(1)} s after release`);
+      assert.ok(early.distanceM >= last - FOOT, `distance fell by over a foot ${afterS.toFixed(1)} s after release`);
+      assert.ok(early.distanceM <= whole.distanceM + FOOT, `distance over a foot past the final one ${afterS.toFixed(1)} s after release`);
+      last = early.distanceM;
+    }
+    assert.ok(last > 0.9 * whole.distanceM, "just before the landing the running distance is most of the final one");
+    const landed = analyseFlight(soFar(rows, whole.releaseS, whole.flightS + 0.05), { radiusMm: 26.8 });
+    assert.equal(landed.complete, true);
+    within(landed.distanceM, whole.distanceM, 0.01, "distance at the landing, m");
+    within(landed.flightS, whole.flightS, 0.011, "time in air, s");
+  });
+}

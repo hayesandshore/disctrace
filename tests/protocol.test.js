@@ -91,7 +91,7 @@ test("classify reads the pod state out of a refusal", () => {
 
 test("classify parses INFO", () => {
   assert.deepEqual(classify("DGT-1 fw=1.1 target_hz=100 window_s=10 pre=30 cols=12"),
-    { type: "info", info: { fw: "1.1", targetHz: 100, windowS: 10, pre: 30, cols: 12 } });
+    { type: "info", info: { fw: "1.1", targetHz: 100, windowS: 10, pre: 30, cols: 12, live: false } });
 });
 
 test("classify parses BENCH", () => {
@@ -234,4 +234,16 @@ test("an incomplete capture is exported without END, so it is still marked incom
 
 test("import rejects text with no capture in it", () => {
   assert.throws(() => parseCapturedText("hello\nworld\n"), /header/i);
+});
+
+// Firmware 2.2: live rows ------------------------------------------------------------------
+test("a pod that answers while it records says RECORDING, and that is a state", () => {
+  assert.deepEqual(classify("RECORDING"), { type: "state", state: "RECORDING" });
+});
+
+test("INFO says whether the pod can send live rows", () => {
+  const live = classify("DGT-1 fw=2.2.0 target_hz=100 window_s=5 pre=30 cols=9 live=1");
+  assert.equal(live.info.live, true);
+  assert.equal(live.info.fw, "2.2.0");
+  assert.equal(classify("DGT-1 fw=2.1.0 target_hz=100 window_s=5 pre=30 cols=9").info.live, false);
 });

@@ -1,5 +1,6 @@
 // A stand-in for a DGT-1 on Wi-Fi, for testing transport-wifi.js in Node. Its
-// fetch() answers /api/hello and /api/cmd the way firmware 2.0.0 does, with
+// fetch() answers /api/hello and /api/cmd the way firmware 2.0.0 does, and
+// /api/peek the way firmware 2.2.0 does, with
 // real Response objects, and can fail the ways a pod on Wi-Fi can. Errors use
 // the names and messages Chrome uses, because the page shows them.
 
@@ -12,6 +13,9 @@ export class FakeWifiPod {
     this.hello = "DGT-1 fw=2.0.0 target_hz=100 window_s=5 pre=30 cols=9\r\n";
     this.helloStatus = 200;
     this.commandStatus = 200;
+    this.peekStatus = 200;      // 404 is what a pod older than firmware 2.2 answers
+    this.peekBytes = new Uint8Array([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);   // idle, no rows
+    this.commandDelayMs = null; // how long a command takes, when that differs from delayMs
     this.delayMs = 0;           // how long the pod takes to answer, as when it is recording
     this.pieceBytes = null;     // send each reply in pieces of this many bytes
     this.stallAfter = null;     // the reply stops after this many pieces and never ends
@@ -27,7 +31,8 @@ export class FakeWifiPod {
   }
 
   handle(url, { method = "GET", body = "", signal }) {
-    this.requests.push({ method, path: url.pathname, body });
+    // The part after "?" is kept only when there is one, as on a peek.
+    this.requests.push({ method, path: url.pathname, body, ...(url.search ? { search: url.search } : {}) });
     this.open += 1;
     this.mostOpen = Math.max(this.mostOpen, this.open);
     let closed = false;
@@ -44,16 +49,17 @@ export class FakeWifiPod {
       signal?.addEventListener("abort", () => fail(aborted()), { once: true });
       if (!this.reachable) return fail(new TypeError("Failed to fetch"));
       if (!this.answers) return undefined;
+      const command = method === "POST" && url.pathname.endsWith("/api/cmd");
+      const peek = method === "GET" && url.pathname.endsWith("/api/peek");
       return setTimeout(() => {
         if (closed) return;
-        const command = method === "POST" && url.pathname.endsWith("/api/cmd");
         let text = this.hello;
         if (command) {
           const lines = String(body).split("\n").map((line) => line.trim().toUpperCase()).filter(Boolean);
           this.commands.push(...lines);
           text = lines.map((line) => this.reply(line)).join("");
         }
-        const bytes = new TextEncoder().encode(text);
+        const bytes = peek ? this.peekBytes : new TextEncoder().encode(text);
         const size = this.pieceBytes ?? Math.max(bytes.length, 1);
         const pieces = [];
         for (let at = 0; at < bytes.length; at += size) pieces.push(bytes.subarray(at, at + size));
@@ -81,8 +87,8 @@ export class FakeWifiPod {
             return undefined;
           },
         }, { highWaterMark: 0 });
-        resolve(new Response(stream, { status: command ? this.commandStatus : this.helloStatus }));
-      }, this.delayMs);
+        resolve(new Response(stream, { status: command ? this.commandStatus : peek ? this.peekStatus : this.helloStatus }));
+      }, command && this.commandDelayMs !== null ? this.commandDelayMs : this.delayMs);
     });
   }
 }
