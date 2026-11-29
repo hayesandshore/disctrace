@@ -56,7 +56,8 @@ function parseReady(line) {
 
 /** Says what one complete line from the pod is. */
 export function classify(line) {
-  if (line === "IDLE" || line === "ARMED" || line === "SENSOR_ERROR") {
+  // RECORDING is only ever sent by firmware 2.2, to a STATUS during a live recording.
+  if (line === "IDLE" || line === "ARMED" || line === "RECORDING" || line === "SENSOR_ERROR") {
     return { type: "state", state: line };
   }
   if (line.startsWith("READY ")) {
@@ -73,6 +74,7 @@ export function classify(line) {
       info: {
         fw: kv.fw, targetHz: Number(kv.target_hz), windowS: Number(kv.window_s),
         pre: Number(kv.pre), cols: Number(kv.cols),
+        live: kv.live === "1",   // firmware 2.2: can send the rows so far while it records
       },
     };
   }

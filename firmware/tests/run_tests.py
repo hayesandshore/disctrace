@@ -3,12 +3,14 @@
     python3 tests/run_tests.py firmware_1.0.2/code.py
     python3 tests/run_tests.py firmware_1.1.2/code.py
     python3 tests/run_tests.py firmware_2.1.0/code.py
+    python3 tests/run_tests.py firmware_2.2.0/code.py
 
 Tests that do not apply to the file under test are reported as "not
 applicable": features only firmware 1.1 has, when the file is a 1.0 firmware
 or the Wi-Fi firmware (which keeps the 1.0 capture); what only a Bluetooth
-link does, when the file is the Wi-Fi firmware; and the Wi-Fi tests, when
-the file is a Bluetooth firmware.
+link does, when the file is the Wi-Fi firmware; the Wi-Fi tests, when the
+file is a Bluetooth firmware; and the live tests, when the file is a Wi-Fi
+firmware older than 2.2.
 """
 import importlib
 import os
@@ -69,6 +71,33 @@ ONLY_IN_1_1 = {
 }
 
 
+# Rows read while the throw is still being recorded: firmware 2.2 and later.
+ONLY_LIVE = {
+    "test_hello_says_the_pod_can_send_live_rows",
+    "test_arm_live_arms_like_arm",
+    "test_arm_live_over_an_unsaved_throw_warns_first",
+    "test_peek_on_an_idle_pod_is_a_header_and_no_rows",
+    "test_peek_while_armed_has_no_rows",
+    "test_live_rows_are_answered_while_the_recording_is_still_running",
+    "test_one_peek_carries_at_most_64_rows",
+    "test_peek_from_a_row_number_carries_on_from_there",
+    "test_peek_past_the_last_row_gives_no_rows",
+    "test_peek_without_a_usable_row_number_starts_from_the_first_row",
+    "test_live_rows_are_the_rows_the_download_gives",
+    "test_live_rows_stay_in_order_after_a_long_armed_wait",
+    "test_each_arm_gets_a_new_capture_number",
+    "test_plain_arm_still_answers_nothing_while_recording",
+    "test_status_during_a_live_recording_says_recording",
+    "test_download_and_arm_are_refused_during_a_live_recording",
+    "test_sampling_stays_on_the_10_ms_grid_while_the_page_peeks",
+    "test_sampling_stays_on_the_grid_while_the_page_peeks_and_asks_status",
+    "test_usb_command_during_a_live_recording_still_waits_for_the_end",
+    "test_a_slow_network_step_during_a_live_recording_does_not_make_the_next_sample_late",
+    "test_wifi_fault_during_a_live_recording_keeps_the_throw",
+    "test_peek_sent_as_a_post_is_refused",
+}
+
+
 def main(firmware):
     tests_dir = os.path.dirname(os.path.abspath(__file__))
     os.environ["DGT1_FIRMWARE"] = os.path.abspath(firmware)    # read by test_firmware.py at import
@@ -77,6 +106,7 @@ def main(firmware):
         source = handle.read()
     is_wifi = "import wifi" in source
     is_1_1 = "imu_ax_g" in source          # the twelve-column, ten-second capture
+    is_live = "/api/peek" in source        # answers with the rows so far while recording
     passed, skipped, failed = [], [], []
     for module_name in MODULES + ((WIFI_MODULE,) if is_wifi else ()):
         module = importlib.import_module(module_name)
@@ -84,7 +114,8 @@ def main(firmware):
             test = getattr(module, name)
             if not name.startswith("test_") or getattr(test, "__module__", None) != module_name:
                 continue
-            if (name in ONLY_IN_1_1 and not is_1_1) or (name in ONLY_BLUETOOTH and is_wifi):
+            if ((name in ONLY_IN_1_1 and not is_1_1) or (name in ONLY_BLUETOOTH and is_wifi)
+                    or (name in ONLY_LIVE and not is_live)):
                 skipped.append(name)
                 continue
             try:
@@ -101,7 +132,10 @@ def main(firmware):
         print("FAIL  %s\n        %s: %s  (in %s, line %d)" % (name, kind, reason, where, line))
     summary = "%d passed, %d failed" % (len(passed), len(failed))
     if skipped:
-        summary += ", %d not applicable to %s" % (len(skipped), "the Wi-Fi firmware" if is_wifi else "a 1.0 firmware")
+        kind = "a 1.0 firmware"
+        if is_wifi:
+            kind = "the Wi-Fi firmware" if is_live else "Wi-Fi firmware before 2.2"
+        summary += ", %d not applicable to %s" % (len(skipped), kind)
     print(summary)
     return 1 if failed else 0
 

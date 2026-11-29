@@ -1,8 +1,8 @@
 // A simulated DGT-1 pod. It speaks the same text protocol as the firmware, in
 // pieces of at most 20 bytes, so every screen can be used and tested without
-// the disc. Nothing here touches Bluetooth.
+// the disc. Nothing here touches Bluetooth or Wi-Fi.
 
-import { HEADER_9, HEADER_12 } from "./protocol.js";
+import { HEADER_9, HEADER_12, parseRow } from "./protocol.js";
 import { G, DEFAULT_OFFSET_G } from "./metrics.js";
 
 const RPM_PER_RAD_S = 30 / Math.PI;
@@ -107,8 +107,11 @@ export function simulateCapture(kind, { windowMs, columns, trueRadiusMm, seed = 
 export class SimPod {
   /** firmware: "1.1"; "1.0" for the firmware in the handoff ZIP (nine columns,
    *  five-second window, no INFO/BENCH, no pushed lines, no unsaved warning);
-   *  or "1.0-drive" for the Drive copy of 1.0, which adds the pushed lines and
-   *  the unsaved warning. speed: how many times faster than real time it runs. */
+   *  "1.0-drive" for the Drive copy of 1.0, which adds the pushed lines and
+   *  the unsaved warning; or "2.2" for the Wi-Fi firmware with live rows (the
+   *  1.0 capture, INFO and BENCH, the unsaved warning, nothing pushed: a
+   *  waiting line is the answer to the next STATUS; ARM LIVE and peek()).
+   *  speed: how many times faster than real time it runs. */
   constructor({ firmware = "1.1", speed = 1, trueRadiusMm = 31 } = {}) {
     this.kind = "sim";
     this.name = "Simulated DGT-1";
@@ -130,6 +133,12 @@ export class SimPod {
     this.inbox = "";
     this.chain = Promise.resolve();
     this.captures = 0;
+    this.arms = 0;             // goes up with every arm: the capture number a peek reports
+    this.live = false;         // armed with ARM LIVE: it answers while it records
+    this.taking = [];          // the capture being recorded, as CSV rows
+    this.startedAt = 0;        // when its trigger was, on this computer's clock
+    this.parsed = null;        // the same rows as numbers, once a peek has asked for them
+    this.finished = Promise.resolve();   // settles when the recording under way ends
     this.faultNextDump = null; // test hooks: "drop-row", "drop-link", "stall"
     this.mute = false;         // test hook: the pod receives but never answers
     this.connectDelayMs = 0;   // test hook: how long a connection attempt takes
@@ -139,8 +148,24 @@ export class SimPod {
     return this.firmware === "1.1";
   }
 
+  /** The Wi-Fi firmware with live rows. */
+  get wifi() {
+    return this.firmware === "2.2";
+  }
+
+  /** Sends lines without being asked, as Bluetooth firmware after the handoff ZIP does. */
   get pushes() {
+    return this.firmware !== "1.0" && !this.wifi;
+  }
+
+  /** Warns before ARM throws away a capture that was not downloaded. */
+  get warns() {
     return this.firmware !== "1.0";
+  }
+
+  /** Answers INFO and BENCH. */
+  get answersInfo() {
+    return this.modern || this.wifi;
   }
 
   sleep(ms) {
@@ -191,7 +216,10 @@ export class SimPod {
       seed: this.captures,
     });
     this.state = "RECORDING";
-    this.sleep(this.modern ? 10000 : 5000).then(() => {
+    this.taking = capture.rows;
+    this.parsed = null;
+    this.startedAt = Date.now();
+    this.finished = this.sleep(this.modern ? 10000 : 5000).then(() => {
       this.rows = capture.rows;
       this.summary = capture.summary;
       this.dumped = false;
@@ -218,14 +246,14 @@ export class SimPod {
   expireArm() {
     if (this.state !== "ARMED") return;
     this.state = "IDLE";
-    if (this.pushes) this.notice = "IDLE armed timeout";
+    if (this.pushes || this.wifi) this.notice = "IDLE armed timeout";
     this.flushNotice();
   }
 
   raiseSensorError() {
     if (this.state !== "ARMED") return;
     this.state = "SENSOR_ERROR";
-    if (this.pushes) this.notice = "SENSOR_ERROR [Errno 5] Input/output error";
+    if (this.pushes || this.wifi) this.notice = "SENSOR_ERROR [Errno 5] Input/output error";
     this.flushNotice();
   }
 
@@ -242,39 +270,71 @@ export class SimPod {
   }
 
   flushNotice() {
-    if (this.notice && this.connected && this.emit(this.notice)) this.notice = null;
+    // Wi-Fi firmware pushes nothing: its waiting line is the answer to the next STATUS.
+    if (this.pushes && this.notice && this.connected && this.emit(this.notice)) this.notice = null;
+  }
+
+  /** The rows so far, as firmware 2.2 answers GET /api/peek: the state, the
+   *  capture number, and at most 64 rows from row `from`. Rows are numbered
+   *  from the trigger on. A pod armed without ARM LIVE answers nothing while
+   *  it records, so the answer then comes when the recording ends. */
+  async peek(from = 0) {
+    if (!this.connected) throw new Error("Not connected.");
+    if (!this.wifi) throw new Error("This pod's firmware cannot send live rows.");
+    if (this.state === "RECORDING" && !this.live) await this.finished;
+    if (!this.connected) throw new Error("Not connected.");
+    let held = [];
+    if (this.state === "RECORDING" || this.state === "READY") {
+      this.parsed ??= this.taking.map((text) => parseRow(text, 9));
+      const elapsedMs = this.state === "READY" ? Infinity : (Date.now() - this.startedAt) * this.speed;
+      held = this.parsed.filter((row) => row.t <= elapsedMs);
+    }
+    const first = Math.min(Math.max(from, 0), held.length);
+    return { state: this.state, capture: this.arms, first, total: held.length, rows: held.slice(first, first + 64) };
   }
 
   refusal() {
-    const commands = this.modern ? "ARM STATUS DUMP CANCEL INFO BENCH" : "ARM STATUS DUMP CANCEL";
+    const commands = this.answersInfo ? "ARM STATUS DUMP CANCEL INFO BENCH" : "ARM STATUS DUMP CANCEL";
     return `State ${this.state}. Commands: ${commands}`;
   }
 
   async dispatch(command) {
-    if (this.state === "RECORDING") {
-      this.queued.push(command);   // the real pod reads no commands while recording
+    if (this.state === "RECORDING" && !this.live) {
+      this.queued.push(command);   // the real pod reads no commands while recording, unless armed with ARM LIVE
       return;
     }
-    if (command === "ARM") {
-      if (this.pushes && this.state === "READY" && !(this.dumped || this.confirm)) {
+    if ((command === "ARM" || (this.wifi && command === "ARM LIVE")) && this.state !== "RECORDING") {
+      if (this.warns && this.state === "READY" && !(this.dumped || this.confirm)) {
         this.confirm = true;
         this.emit("UNSAVED capture not dumped. Send ARM again to discard.");
         return;
       }
       this.notice = null;
       this.rows = [];
+      this.taking = [];
+      this.parsed = null;
+      this.live = command === "ARM LIVE";
+      this.arms += 1;
       this.state = "ARMED";
       this.emit("ARMED");
     } else if (command === "CANCEL" && this.state === "ARMED") {
       this.state = "IDLE";
       this.emit("IDLE");
     } else if (command === "STATUS") {
-      this.emit(this.state === "READY" ? this.summary : this.state);
+      if (this.wifi && this.notice) {
+        const waiting = this.notice;     // said once, as the answer to this STATUS
+        this.notice = null;
+        this.emit(waiting);
+      } else {
+        this.emit(this.state === "READY" ? this.summary : this.state);
+      }
     } else if (command === "DUMP" && this.state === "READY") {
       await this.dump();
-    } else if (command === "INFO" && this.modern) {
-      this.emit("DGT-1 fw=1.1 target_hz=100 window_s=10 pre=30 cols=12");
-    } else if (command === "BENCH" && this.modern && this.state !== "ARMED") {
+    } else if (command === "INFO" && this.answersInfo) {
+      this.emit(this.wifi
+        ? "DGT-1 fw=2.2.0 target_hz=100 window_s=5 pre=30 cols=9 live=1"
+        : "DGT-1 fw=1.1 target_hz=100 window_s=10 pre=30 cols=12");
+    } else if (command === "BENCH" && this.answersInfo && this.state !== "ARMED" && this.state !== "RECORDING") {
       await this.sleep(1000);
       this.emit("BENCH reads_per_s=318");
     } else {

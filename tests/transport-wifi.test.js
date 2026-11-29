@@ -320,3 +320,105 @@ test("a console that throws cannot break the link", async () => {
   await transport.write("STATUS\n");
   assert.equal(seen.text, "IDLE\r\n");
 });
+
+// Live rows (firmware 2.2) ------------------------------------------------------------------------
+// An answer to a peek: recording, capture 3, rows 64 and 65 of 66, triggered 2 s after arming.
+function peekBytes() {
+  const bytes = new Uint8Array(16 + 2 * 28);
+  const view = new DataView(bytes.buffer);
+  view.setUint8(0, 1);
+  view.setUint8(1, 2);
+  view.setUint16(2, 3, true);
+  view.setUint32(4, 64, true);
+  view.setUint32(8, 66, true);
+  view.setUint32(12, 2000000, true);
+  view.setUint32(16, 2340000, true);
+  view.setFloat32(16 + 24, 12.5, true);
+  view.setUint32(44, 2350000, true);
+  view.setFloat32(44 + 24, 12.5, true);
+  return bytes;
+}
+
+test("a peek asks for the rows from a row number and gives the pod's answer, read", async () => {
+  const pod = new FakeWifiPod();
+  pod.peekBytes = peekBytes();
+  const { transport } = open(pod);
+  await transport.connect();
+  const peek = await transport.peek(64);
+  const asked = pod.requests[pod.requests.length - 1];
+  assert.deepEqual([asked.method, asked.path, asked.search], ["GET", "/api/peek", "?from=64"]);
+  assert.deepEqual([peek.state, peek.capture, peek.first, peek.total], ["RECORDING", 3, 64, 66]);
+  assert.deepEqual(peek.rows.map((row) => row.t), [340, 350]);
+});
+
+test("a peek is asked beside the page, like the commands", async () => {
+  const pod = new FakeWifiPod();
+  const transport = new WifiTransport({ base: "http://bench.test:8080/pod/index.html?link=wifi", fetch: pod.fetch });
+  await transport.connect();
+  await transport.peek();
+  const asked = pod.requests[pod.requests.length - 1];
+  assert.deepEqual([asked.path, asked.search], ["/pod/api/peek", "?from=0"]);
+});
+
+test("a peek the pod does not answer in time fails, and the link stays up", async () => {
+  // A pod armed without live answers nothing while it records. That is not a lost link.
+  const pod = new FakeWifiPod();
+  const { transport, seen } = open(pod);
+  await transport.connect();
+  pod.answers = false;
+  const error = await failure(within(500, transport.peek(0, 30)));
+  assert.match(error.message, /no live answer for 0\.03 seconds/);
+  assert.equal(transport.connected, true);
+  assert.equal(seen.lost, 0);
+  assert.equal(pod.open, 0);            // the request was given up, not left hanging
+});
+
+test("a peek that a pod on older firmware refuses fails, and the link stays up", async () => {
+  const pod = new FakeWifiPod();
+  pod.peekStatus = 404;
+  const { transport, seen } = open(pod);
+  await transport.connect();
+  const error = await failure(transport.peek());
+  assert.match(error.message, /error 404/);
+  assert.equal(transport.connected, true);
+  assert.equal(seen.lost, 0);
+});
+
+test("a peek does not wait behind a command the pod is slow to answer", async () => {
+  const pod = new FakeWifiPod();
+  pod.peekBytes = peekBytes();
+  const { transport } = open(pod, { quietMs: 500 });
+  await transport.connect();
+  pod.commandDelayMs = 80;
+  const command = transport.write("STATUS\n");
+  const peek = await within(60, transport.peek(64));
+  assert.equal(peek.total, 66);
+  assert.equal(pod.mostOpen, 2);        // both were with the pod at once
+  await command;
+});
+
+test("a peek does not reach the page as text from the pod", async () => {
+  const pod = new FakeWifiPod();
+  pod.peekBytes = peekBytes();
+  const { transport, seen } = open(pod);
+  await transport.connect();
+  await transport.peek(64);
+  assert.equal(seen.text, "");
+});
+
+test("a peek without a link is refused", async () => {
+  const error = await failure(open(new FakeWifiPod()).transport.peek());
+  assert.equal(error.message, "Not connected to the pod.");
+});
+
+test("disconnecting ends a peek that is still waiting", async () => {
+  const pod = new FakeWifiPod();
+  const { transport } = open(pod);
+  await transport.connect();
+  pod.answers = false;
+  const waiting = failure(within(500, transport.peek(0, 400)));
+  await sleep(5);
+  await transport.disconnect();
+  await waiting;
+  assert.equal(pod.open, 0);
+});

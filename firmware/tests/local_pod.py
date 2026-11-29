@@ -9,8 +9,14 @@ The firmware file runs unmodified, in real time, on real network connections,
 and serves the page files from the packaged CIRCUITPY folder. Only the board is
 stood in for: the Wi-Fi radio, and two sensors that lie still until the disc is
 "thrown", three seconds after each Arm (half a second at 150 RPM).
+
+    python3 firmware/tests/local_pod.py --throw tests/fixtures/field-2026-11-27/throw-5.csv
+
+plays a recorded capture back through the sensors instead, starting three
+seconds after each Arm, so the page sees a real throw as it happens.
 """
 import argparse
+import bisect
 import math
 import os
 import runpy
@@ -39,6 +45,47 @@ class Disc:
             self.armed = now
         self.last = now
         return SPIN if 3.0 <= now - self.armed < 3.5 else 0.0
+
+
+class Replay:
+    """Plays a saved capture back through the sensors. Lies still until three
+    seconds after Arm, then gives the capture's readings at the pace they were
+    recorded, in between its rows where a read falls between two."""
+
+    def __init__(self, path, delay=3.0):
+        self.delay = delay
+        self.last = 0.0
+        self.armed = None
+        self.rows = []      # (seconds from the first row, ax, ay, az in g, gx, gy, gz in rad/s)
+        lines = Path(path).read_text().splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("t_ms,"))
+        for line in lines[start + 1:]:
+            fields = line.split(",")
+            if len(fields) < 7 or line.startswith("END"):
+                break
+            self.rows.append(tuple(float(fields[i]) / (1000 if i == 0 else 1) for i in range(7)))
+        first = self.rows[0][0]
+        self.rows = [(row[0] - first,) + row[1:] for row in self.rows]
+        self.times = [row[0] for row in self.rows]
+
+    def reading(self):
+        now = time.monotonic()
+        if now - self.last > 0.5:       # the firmware only reads the sensors while armed
+            self.armed = now
+        self.last = now
+        t = now - self.armed - self.delay
+        if t < 0 or t >= self.times[-1]:
+            return (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
+        after = bisect.bisect_right(self.times, t)
+        a, b = self.rows[after - 1], self.rows[after]
+        share = (t - a[0]) / (b[0] - a[0])
+        return tuple(x + share * (y - x) for x, y in zip(a, b))
+
+    def acceleration(self):
+        return tuple(value * G for value in self.reading()[1:4])
+
+    def gyro(self):
+        return self.reading()[4:7]
 
 
 class Sock:
@@ -84,6 +131,8 @@ def stand_ins(disc, where):
 
         @property
         def acceleration(self):
+            if isinstance(disc, Replay):
+                return disc.acceleration()
             rate = disc.rate()
             return (rate * rate * RADIUS_M, 0.0, G)     # the pull towards the centre while spinning
 
@@ -101,6 +150,8 @@ def stand_ins(disc, where):
 
         @property
         def gyro(self):
+            if isinstance(disc, Replay):
+                return disc.gyro()
             return (0.0, 0.0, disc.rate())
 
         @property
@@ -158,12 +209,16 @@ def main():
                         help="the CIRCUITPY folder to run (default: the newest package)")
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on (default: this computer only)")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--throw", type=Path, default=None,
+                        help="a saved capture (CSV) to play back through the sensors three seconds after each Arm")
     args = parser.parse_args()
+    disc = Replay(args.throw.resolve()) if args.throw else Disc()
     if args.drive is None or not (args.drive / "code.py").exists():
         sys.exit("No packaged firmware found. Run firmware/package_wifi.py first.")
     os.chdir(args.drive)                # the firmware opens www/... beside itself
-    sys.modules.update(stand_ins(Disc(), (args.host, args.port)))
-    print("Simulated pod. Open http://localhost:%d/?link=wifi  (Ctrl-C stops it)" % args.port, flush=True)
+    sys.modules.update(stand_ins(disc, (args.host, args.port)))
+    print("Simulated pod%s. Open http://localhost:%d/?link=wifi  (Ctrl-C stops it)" % (
+        ", playing back %s" % args.throw.name if args.throw else "", args.port), flush=True)
     try:
         runpy.run_path("code.py", run_name="__main__")
     except KeyboardInterrupt:

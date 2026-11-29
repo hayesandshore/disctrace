@@ -1,8 +1,8 @@
 # DiscTrace bench
 
-A web page for the DGT-1 disc pod. It connects over Bluetooth, Wi-Fi or a USB cable, arms the pod, downloads the capture after a throw, saves it on the device, and shows spin and acceleration charts. Over Bluetooth it works with firmware 1.0 (both the handoff ZIP version and the Drive version) and firmware 1.1. Over Wi-Fi and USB it works with firmware 2.1.0, which serves this page from the pod itself.
+A web page for the DGT-1 disc pod. It connects over Bluetooth, Wi-Fi or a USB cable, arms the pod, downloads the capture after a throw, saves it on the device, and shows spin and acceleration charts. Over Bluetooth it works with firmware 1.0 (both the handoff ZIP version and the Drive version) and firmware 1.1. Over Wi-Fi and USB it works with firmware 2.1.0, which serves this page from the pod itself, and with firmware 2.2.0, which adds numbers on the page while the disc is still in the air.
 
-**Status.** The links were tested against a simulated pod: the Bluetooth and USB code against stand-ins for the browser's Bluetooth and serial APIs, and the Wi-Fi code against the Wi-Fi firmware running on a computer. The throw numbers (spin, type, distance) are tested against six real captures from the pod.
+**Status.** The links were tested against a simulated pod: the Bluetooth and USB code against stand-ins for the browser's Bluetooth and serial APIs, and the Wi-Fi code against the Wi-Fi firmware running on a computer. The throw numbers (spin, type, distance) are tested against six real captures from the pod. Live numbers were tested by playing five of those captures through firmware 2.2.0 on a computer. Firmware 2.2.0 has not run on the board.
 
 ## What you need
 
@@ -16,7 +16,7 @@ In a terminal, from this folder:
 
     python3 -m http.server 8000
 
-On Windows use `py -m http.server 8000`. Then open <http://localhost:8000> in Chrome. Press **Use simulated pod** to try every screen without the disc.
+On Windows use `py -m http.server 8000`. Then open <http://localhost:8000> in Chrome. Press **Use simulated pod** to try every screen without the disc. The simulated pod stands in for the Wi-Fi firmware 2.2 unless another is picked under **Pod tools**.
 
 ## Put it online
 
@@ -53,7 +53,31 @@ The copy of this page on GitHub Pages cannot reach a pod on Wi-Fi: browsers stop
 
 **USB as a backup.** With firmware 2.1.0 the pod takes the same commands on its USB serial port. Plug it into a computer, open this page over https or localhost in Chrome or Edge, and press **Connect over USB**. Close any serial terminal first: only one program can use the port.
 
-`firmware/WIFI.md` has the install steps and what to expect. `python3 firmware/package_wifi.py` collects the files that go on the board, and `python3 firmware/tests/local_pod.py` runs the Wi-Fi firmware on your computer so the page can be tried without the board.
+**The pod has its own copy of the page.** It is the `www` folder on the board, copied there with the firmware. A change to this website does not reach it. To bring the pod's page up to date, build the package again and copy its `www` folder onto the board.
+
+`firmware/WIFI.md` has the install steps and what to expect. `python3 firmware/package_wifi.py` collects the files that go on the board (`python3 firmware/package_wifi.py 2.1.0` for that firmware with the current page), and `python3 firmware/tests/local_pod.py` runs the Wi-Fi firmware on your computer so the page can be tried without the board.
+
+## Live numbers during the throw (a test)
+
+With firmware 2.2.0 the page can show a throw while the disc is still in the air. It is a switch in the pod panel, **Live numbers during the throw**, off by default and shown only when the pod says it can do it.
+
+With the switch on:
+
+- **Arm** sends `ARM LIVE`. The pod records exactly as before, and while it records it also answers the page's requests for the rows so far, about five a second.
+- The page runs its usual throw calculation on those rows. A live card under the pod panel fills in as it can: throw type and spin half a second after release, speed at 0.8 s, then time in air and distance so far, and the final time and distance at the landing.
+- When the recording ends, the page downloads and saves the throw without being asked and opens it as usual. The saved throw is the normal download, not the live rows.
+- The diagnostics console gets one line per throw, for example `Live: 40 answers, 0 missed. Type and spin showed 0.6 s after release, speed 0.8 s after.`
+
+With the switch off, or with any other firmware, nothing changes.
+
+What was checked, and what was not:
+
+- The five field throws were played through the unmodified 2.2.0 firmware file on a computer, with this page in Chrome. On every one, type and spin showed 0.5 to 0.6 s after release and speed 0.8 to 0.9 s after, and the live card ended on the same numbers as the saved throw.
+- Not checked: the real board. Answering the page while recording could stretch the gaps between samples. Compare **Longest gap** on a live throw with one armed with the switch off. The field throws of 27 November had longest gaps of 11 to 17 ms.
+- Not checked: whether Wi-Fi reaches a spinning disc in flight. If requests go unanswered the card stays empty, the console line counts them as missed, and the throw is still recorded and saved.
+- The distance so far can move by about a foot as rows arrive. The speed is as unverified live as it is on the throw page.
+
+**Use simulated pod** shows the live card without the disc: turn the switch on, arm, and press **Simulate a throw**.
 
 ## The spin estimate
 
@@ -88,9 +112,10 @@ A recording that ends before the landing shows "At least" and "Over". A recordin
 | --- | --- |
 | `index.html`, `style.css` | The page and its styles. |
 | `js/protocol.js` | The pod's text protocol: splitting lines, reading replies, validating a download. |
-| `js/client.js` | Connect, STATUS, ARM, CANCEL, DUMP, INFO, BENCH, reconnecting. Never sends ARM on its own. |
+| `js/client.js` | Connect, STATUS, ARM (or ARM LIVE), CANCEL, DUMP, INFO, BENCH, reconnecting. Never sends ARM on its own. |
 | `js/transport-ble.js` | Web Bluetooth link (Nordic UART Service). |
-| `js/transport-wifi.js` | Wi-Fi link to a pod that serves this page (firmware 2.1.0). |
+| `js/transport-wifi.js` | Wi-Fi link to a pod that serves this page (firmware 2.1.0 and 2.2.0). |
+| `js/live.js` | Live numbers: reads the rows a 2.2.0 pod sends while it records, joins them, keeps asking. |
 | `js/transport-serial.js` | USB link to the same firmware, through the browser's Web Serial API. |
 | `js/transport-sim.js` | The simulated pod. |
 | `js/metrics.js` | Spin estimate, sensor distance check, capture numbers. |
@@ -99,6 +124,6 @@ A recording that ends before the landing shows "At least" and "Over". A recordin
 | `js/diagnostics.js` | The diagnostics console's checks and wording. |
 | `js/chart.js`, `js/store.js`, `js/app.js` | Charts, saved throws (IndexedDB), page wiring. |
 | `tests/` | Tests for the logic above. Run `npm test` (needs Node 22 or later, nothing to install). `tests/fixtures/field-2026-11-27/` holds six real captures from the pod. |
-| `firmware/` | The pod's CircuitPython firmware (1.0.2 and 1.1.2 for Bluetooth, 2.1.0 for Wi-Fi and USB), its simulator tests and install notes. Start with `firmware/CHANGES.md`, or `firmware/WIFI.md` for Wi-Fi. |
+| `firmware/` | The pod's CircuitPython firmware (1.0.2 and 1.1.2 for Bluetooth, 2.1.0 for Wi-Fi and USB, 2.2.0 for the same with live numbers), its simulator tests and install notes. Start with `firmware/CHANGES.md`, or `firmware/WIFI.md` for Wi-Fi. |
 
-`protocol.js`, `client.js`, `metrics.js` and `view.js` use no browser features, so a native iPhone app could reuse their rules.
+`protocol.js`, `client.js`, `live.js`, `metrics.js`, `flight.js` and `view.js` use no browser features, so a native iPhone app could reuse their rules.

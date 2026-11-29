@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { podView, flightStats, measuredNote, tuningNote, historyLine, triggerNote } from "../js/view.js";
+import {
+  podView, flightStats, measuredNote, tuningNote, historyLine, triggerNote, liveStats, liveSummary,
+} from "../js/view.js";
 
 const base = {
   link: "connected", pod: "IDLE", summary: null, saved: false, firmware: "1.1", info: null,
@@ -329,4 +331,97 @@ test("a throw that came long after the trigger gets a warning, a prompt one does
     "The recording started 2.5 s before the throw, so something set the pod off early.");
   assert.equal(triggerNote(flight), null);
   assert.equal(triggerNote({ found: false }), null);
+});
+
+// Live numbers (firmware 2.2) ----------------------------------------------------------------
+// flight.js's reading of the rows so far, part-way through a backhand.
+const flying = {
+  found: true, complete: false, type: "backhand", spinReleaseRpm: 681.2, releaseSpeedMps: 16.8, flightS: 1.43,
+  distanceM: 22.3,
+};
+const values = (stats) => Object.fromEntries(stats.rows.map((row) => [row.name, row.value]));
+
+test("an armed pod with live numbers on says where they will show", () => {
+  const stats = liveStats({ pod: "ARMED", flight: null });
+  assert.equal(stats.title, "Waiting for the throw");
+  assert.deepEqual(stats.rows, []);
+  assert.match(stats.note, /while the disc is in the air/);
+});
+
+test("a recording with no throw read from it yet claims nothing", () => {
+  for (const flight of [null, { found: false }]) {
+    const stats = liveStats({ pod: "RECORDING", flight });
+    assert.equal(stats.title, "Recording");
+    assert.deepEqual(stats.rows, []);
+  }
+});
+
+test("half a second into the flight the card has the throw type and spin, and says the rest is coming", () => {
+  const stats = liveStats({ pod: "RECORDING", flight: { ...flying, flightS: 0.52, releaseSpeedMps: null, distanceM: null } });
+  assert.equal(stats.title, "In the air");
+  assert.deepEqual(values(stats), {
+    "Throw type": "Backhand", "Spin at release": "681 RPM", "Speed at release": "Working it out",
+    "Time in air": "0.5 s so far", Distance: "Working it out",
+  });
+});
+
+test("in the air the card gives speed, and time and distance so far", () => {
+  assert.deepEqual(values(liveStats({ pod: "RECORDING", flight: flying })), {
+    "Throw type": "Backhand", "Spin at release": "681 RPM", "Speed at release": "38 mph",
+    "Time in air": "1.4 s so far", Distance: "73 ft so far",
+  });
+});
+
+test("an upside-down throw is called overhead on the live card too", () => {
+  assert.equal(values(liveStats({ pod: "RECORDING", flight: { ...flying, type: "overhand" } }))["Throw type"], "Overhead");
+});
+
+test("at the landing the card gives the final time and distance, while the pod is still recording", () => {
+  const stats = liveStats({ pod: "RECORDING", flight: { ...flying, complete: true, flightS: 2.85, distanceM: 38.5 } });
+  assert.equal(stats.title, "Landed");
+  assert.equal(values(stats)["Time in air"], "2.85 s");
+  assert.equal(values(stats).Distance, "126 ft");
+});
+
+test("a recording that ended before the landing gives lower bounds, not finals", () => {
+  const stats = liveStats({ pod: "READY", flight: { ...flying, flightS: 4.81, distanceM: 45.7 } });
+  assert.equal(stats.title, "Recording ended in flight");
+  assert.equal(values(stats)["Time in air"], "Over 4.81 s");
+  assert.equal(values(stats).Distance, "At least 150 ft");
+});
+
+test("a recording that ended with no throw in the live rows says so", () => {
+  const stats = liveStats({ pod: "READY", flight: { found: false } });
+  assert.equal(stats.title, "Recording ended");
+  assert.match(stats.note, /No throw was found/);
+});
+
+test("the live card says its speed and distance are estimates", () => {
+  assert.match(liveStats({ pod: "RECORDING", flight: flying }).note, /estimates/);
+});
+
+test("the console line for a live throw says how many answers came and how soon the numbers showed", () => {
+  assert.equal(liveSummary({ answers: 26, misses: 1, typeAfterS: 0.61, speedAfterS: 0.93 }),
+    "Live: 26 answers, 1 missed. Type and spin showed 0.6 s after release, speed 0.9 s after.");
+});
+
+test("the console line says when speed never showed, when no throw was found, and when the pod never answered", () => {
+  assert.equal(liveSummary({ answers: 9, misses: 20, typeAfterS: 0.7, speedAfterS: null }),
+    "Live: 9 answers, 20 missed. Type and spin showed 0.7 s after release; speed did not show.");
+  assert.equal(liveSummary({ answers: 26, misses: 0, typeAfterS: null, speedAfterS: null }),
+    "Live: 26 answers, 0 missed. No throw was found in the live rows.");
+  assert.equal(liveSummary({ answers: 0, misses: 4, typeAfterS: null, speedAfterS: null }),
+    "Live: the pod answered none of 4 requests.");
+});
+
+test("an armed pod with live numbers on says to stay in Wi-Fi reach", () => {
+  assert.match(view({ pod: "ARMED" }, { live: true }).detail, /Live numbers are on/);
+  assert.doesNotMatch(view({ pod: "ARMED" }).detail, /Live numbers/);
+});
+
+test("a live recording no longer says the pod answers nothing", () => {
+  const live = view({ pod: "RECORDING", firmware: "2.2.0" }, { live: true });
+  assert.doesNotMatch(live.detail, /answers nothing/);
+  assert.match(live.detail, /saved by itself/);
+  assert.match(view({ pod: "RECORDING", firmware: "2.2.0" }).detail, /answers nothing/);
 });

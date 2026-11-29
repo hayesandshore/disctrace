@@ -4,6 +4,8 @@
 // Tested against a stand-in for the pod and against the firmware running in
 // its simulator. Not yet tested against the physical pod.
 
+import { decodePeek } from "./live.js";
+
 const THIS_COMPUTER = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /** True when this page was served by the pod itself, so the pod is reached
@@ -133,6 +135,34 @@ export class WifiTransport {
       request.controller.abort();
     }
     if (wasConnected) this.onDisconnect();
+  }
+
+  /** Asks for the rows the pod has recorded so far, from row `from` on
+   *  (firmware 2.2), and resolves with the answer, read. A peek has its own
+   *  lane: it does not wait behind a command. One that fails says nothing
+   *  about the link, because a pod armed without live answers nothing while
+   *  it records, so it only rejects and the link is left as it is. */
+  async peek(from = 0, ms = 1500) {
+    if (!this.connected) throw new Error("Not connected to the pod.");
+    const controller = new AbortController();
+    const request = { controller, ended: null };
+    this.inFlight.add(request);         // so that disconnect() ends it
+    const timer = setTimeout(() => {
+      request.ended = "silent";
+      controller.abort();
+    }, ms);
+    try {
+      const response = await this.fetch(new URL(`api/peek?from=${from}`, this.base),
+        { method: "GET", cache: "no-store", signal: controller.signal });
+      if (!response.ok) throw new Error(`The pod answered the live request with error ${response.status}.`);
+      return decodePeek(await response.arrayBuffer());
+    } catch (error) {
+      if (request.ended === "silent") throw new Error(`no live answer for ${ms / 1000} seconds.`, { cause: error });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      this.inFlight.delete(request);
+    }
   }
 
   /** Sends one line and passes the pod's reply to onData as it arrives. The
