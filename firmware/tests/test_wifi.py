@@ -8,8 +8,13 @@ the web server, the page files, a waiting line riding on the next STATUS, and
 the same commands on the USB serial port as a backup for Wi-Fi.
 """
 import re
+import struct
 
-from test_firmware import dump, hand_spin, lines_after, ready_fields, run
+from test_firmware import FIRMWARE, dump, hand_spin, lines_after, ready_fields, run, spin
+
+# The tests run against whichever Wi-Fi firmware file is named, so its own
+# version number is what its replies must carry.
+VERSION = re.search(r'^VERSION = "([^"]+)"', FIRMWARE.read_text(), re.M).group(1)
 
 COMMANDS = "Commands: ARM STATUS DUMP CANCEL INFO BENCH"
 UNSAVED = "UNSAVED capture not dumped. Send ARM again to discard."
@@ -117,7 +122,7 @@ def test_two_commands_in_one_request_are_both_answered():
 
 def test_hello_says_which_pod_and_firmware_this_is():
     reply = run(1.0, http=[get("/api/hello")]).response("/api/hello")
-    assert reply["status"] == 200 and reply["body"].startswith(b"DGT-1 fw=2.1.0 ")
+    assert reply["status"] == 200 and reply["body"].startswith(b"DGT-1 fw=%s " % VERSION.encode())
 
 
 def test_get_to_the_command_address_is_refused():
@@ -137,7 +142,9 @@ def test_request_that_never_ends_is_refused_and_the_pod_carries_on():
 
 
 def test_info_reports_version_and_capture_layout():
-    assert run(1.0, [(0.5, b"INFO\n")]).lines == ["DGT-1 fw=2.1.0 target_hz=100 window_s=5 pre=30 cols=9"]
+    line, = run(1.0, [(0.5, b"INFO\n")]).lines
+    # Firmware 2.2 adds what it can do after the layout; the layout itself is unchanged.
+    assert line.split(" live=")[0] == "DGT-1 fw=%s target_hz=100 window_s=5 pre=30 cols=9" % VERSION
 
 
 def test_unknown_command_lists_the_commands():
@@ -410,3 +417,197 @@ def test_wifi_fault_while_running_leaves_usb_working_and_wifi_comes_back():
 def test_wifi_fault_keeps_a_throw_that_has_not_been_downloaded():
     world = usb_throw([(13.0, b"STATUS\n")], accept_error=lambda t: 12.2 <= t < 12.3)
     assert usb_after(world, 13.0)[0].startswith("READY samples=")
+
+
+# Live: the rows so far, while the throw is still being recorded (firmware 2.2) ----------------------
+PEEK_HEAD = struct.Struct("<BBHIII")    # version, state, capture number, first row, rows held, trigger time in us
+PEEK_ROW = struct.Struct("<Iffffff")    # time in us since arming, acceleration in g, gyro in rad/s
+PEEK_STATES = ("IDLE", "ARMED", "RECORDING", "READY", "SENSOR_ERROR")
+RPM_PER_RAD_S = 30 / 3.141592653589793
+WARN_RAD_S = 1900 * 3.141592653589793 / 180
+
+
+def peek(at, first=0):
+    return get("/api/peek?from=%s" % first, at)
+
+
+def peeked(world, first=0, which=-1):
+    """What the page got for a peek: the header fields, the rows, and when."""
+    reply = world.response("/api/peek?from=%s" % first, which)
+    assert reply["status"] == 200 and reply["complete"], reply
+    body = reply["body"]
+    assert (len(body) - PEEK_HEAD.size) % PEEK_ROW.size == 0, "a peek is a header and whole rows"
+    version, state, number, start, held, trigger_us = PEEK_HEAD.unpack_from(body)
+    assert version == 1
+    rows = [PEEK_ROW.unpack_from(body, PEEK_HEAD.size + PEEK_ROW.size * i)
+            for i in range((len(body) - PEEK_HEAD.size) // PEEK_ROW.size)]
+    return {"state": PEEK_STATES[state], "number": number, "first": start, "held": held,
+            "trigger_us": trigger_us, "rows": rows, "answered": reply["answered"], "type": reply["headers"]["Content-Type"]}
+
+
+def live_spin(commands=(), end_s=16.0, **scenario):
+    """Like hand_spin, but armed with ARM LIVE: spin from 2.0 to 2.5 s, recording until 7.0 s."""
+    scenario.setdefault("gyro", spin(150, 2.0, 2.5))
+    return run(end_s, [(1.0, b"ARM LIVE\n"), *commands], **scenario)
+
+
+def every_row(first_at, count=9):
+    """Peeks that between them ask for every row of a finished capture."""
+    return [peek(first_at + 0.1 * n, 64 * n) for n in range(count)]
+
+
+def as_download(row, trigger_us):
+    """A peeked row written the way DUMP writes it."""
+    t, ax, ay, az, gx, gy, gz = row
+    flag = abs(gz) >= WARN_RAD_S
+    return ("%.3f,%.3f,%.3f,%.3f,%.4f,%.4f,%.4f,%s,%d" % (
+        (t - trigger_us) / 1000, ax, ay, az, gx, gy, gz, "" if flag else "%.2f" % (gz * RPM_PER_RAD_S), flag)).split(",")
+
+
+def test_hello_says_the_pod_can_send_live_rows():
+    assert run(1.0, http=[get("/api/hello")]).response("/api/hello")["body"].endswith(b" live=1\r\n")
+
+
+def test_arm_live_arms_like_arm():
+    assert run(1.5, [(1.0, b"ARM LIVE\n")]).lines == ["ARMED"]
+
+
+def test_arm_live_over_an_unsaved_throw_warns_first():
+    world = throw([(13.0, b"ARM LIVE\n"), (14.0, b"ARM LIVE\n")])
+    assert lines_after(world, 13.0) == [UNSAVED, "ARMED"]
+
+
+def test_peek_on_an_idle_pod_is_a_header_and_no_rows():
+    got = peeked(run(1.0, http=[peek(0.5)]))
+    assert got["state"] == "IDLE" and got["held"] == 0 and got["rows"] == []
+    assert got["type"] == "application/octet-stream"
+
+
+def test_peek_while_armed_has_no_rows():
+    # The rows kept before the trigger are still being replaced, so none are numbered yet.
+    got = peeked(run(2.0, [(1.0, b"ARM LIVE\n")], http=[peek(1.8)]))
+    assert got["state"] == "ARMED" and got["held"] == 0 and got["rows"] == []
+
+
+def test_live_rows_are_answered_while_the_recording_is_still_running():
+    got = peeked(live_spin(http=[peek(3.0)], end_s=9.0))
+    assert got["state"] == "RECORDING" and 3.0 <= got["answered"] < 3.1
+    assert 125 <= got["held"] <= 135          # 0.3 s kept from before the trigger at 2.0 s, and 1.0 s since
+    assert got["first"] == 0 and got["rows"]
+
+
+def test_one_peek_carries_at_most_64_rows():
+    got = peeked(live_spin(http=[peek(3.0)], end_s=9.0))
+    assert got["held"] > 64 and len(got["rows"]) == 64
+
+
+def test_peek_from_a_row_number_carries_on_from_there():
+    world = live_spin(http=[peek(3.0), peek(3.2, 64)], end_s=9.0)
+    first, second = peeked(world), peeked(world, 64)
+    assert second["first"] == 64
+    times = [row[0] for row in first["rows"] + second["rows"]]
+    assert times == sorted(set(times)) and 9000 <= times[64] - times[63] <= 11000     # the next sample, 10 ms on
+
+
+def test_peek_past_the_last_row_gives_no_rows():
+    got = peeked(live_spin(http=[peek(3.0, 99999)], end_s=9.0), 99999)
+    assert got["rows"] == [] and got["first"] == got["held"]
+
+
+def test_peek_without_a_usable_row_number_starts_from_the_first_row():
+    world = live_spin(http=[peek(3.0, "abc"), get("/api/peek", 3.2), peek(3.4, -5)], end_s=9.0)
+    for got in (peeked(world, "abc"), peeked(world, -5)):
+        assert got["first"] == 0 and len(got["rows"]) == 64
+    reply = world.response("/api/peek")
+    assert reply["status"] == 200 and PEEK_HEAD.unpack_from(reply["body"])[3] == 0
+
+
+def test_live_rows_are_the_rows_the_download_gives():
+    world = live_spin([(12.0, b"STATUS\n"), (12.5, b"DUMP\n")], http=every_row(8.0))
+    _, rows, ended = dump(world)
+    assert ended
+    got = [peeked(world, 64 * n) for n in range(9)]
+    assert all(part["state"] == "READY" and part["held"] == len(rows) for part in got)
+    live = [as_download(row, part["trigger_us"]) for part in got for row in part["rows"]]
+    assert live == rows
+
+
+def test_live_rows_stay_in_order_after_a_long_armed_wait():
+    # Armed for 19 s, the pod has gone round its memory several times, so
+    # this capture starts part-way through it and runs off the end.
+    world = run(34.0, [(1.0, b"ARM LIVE\n"), (30.0, b"STATUS\n"), (30.5, b"DUMP\n")],
+                gyro=spin(150, 20.0, 20.5), http=every_row(26.0))
+    _, rows, ended = dump(world)
+    assert ended and len(rows) > 500
+    got = [peeked(world, 64 * n) for n in range(9)]
+    assert [as_download(row, part["trigger_us"]) for part in got for row in part["rows"]] == rows
+
+
+def test_each_arm_gets_a_new_capture_number():
+    world = run(3.0, [(1.0, b"ARM LIVE\n"), (1.5, b"CANCEL\n"), (2.0, b"ARM LIVE\n")], http=[peek(1.2), peek(2.2)])
+    assert peeked(world, which=0)["number"] != peeked(world, which=1)["number"]
+
+
+def test_plain_arm_still_answers_nothing_while_recording():
+    got = peeked(hand_spin(http=[peek(3.0)], end_s=9.0))
+    assert got["state"] == "READY" and 7.0 <= got["answered"] <= 7.2       # held until the recording ended
+
+
+def test_status_during_a_live_recording_says_recording():
+    world = live_spin([(3.0, b"STATUS\n")], end_s=9.0)
+    (answered, line), = [(t, line) for t, line in world.timed_lines if t >= 3.0]
+    assert line == "RECORDING" and answered < 3.1
+
+
+def test_download_and_arm_are_refused_during_a_live_recording():
+    world = live_spin([(3.0, b"DUMP\n"), (3.5, b"ARM LIVE\n"), (4.0, b"ARM\n"), (12.0, b"STATUS\n")])
+    refused = "State RECORDING. " + COMMANDS
+    assert lines_after(world, 3.0)[:3] == [refused, refused, refused]
+    assert lines_after(world, 12.0)[0].startswith("READY samples=")     # and the throw was recorded whole
+    assert 529 <= int(ready_fields(world)["samples"]) <= 532
+
+
+def test_sampling_stays_on_the_10_ms_grid_while_the_page_peeks():
+    # The page asks five times a second, each time from the row after the last it has.
+    peeks = [peek(1.2 + 0.2 * n, max(0, 20 * (n - 5))) for n in range(32)]
+    world = live_spin([(12.0, b"STATUS\n")], http=peeks)
+    assert float(ready_fields(world)["max_gap_ms"]) <= 12.0
+    assert 529 <= int(ready_fields(world)["samples"]) <= 532
+
+
+def test_sampling_stays_on_the_grid_while_the_page_peeks_and_asks_status():
+    peeks = [peek(1.2 + 0.2 * n, max(0, 20 * (n - 5))) for n in range(32)]
+    polls = [(1.3 + 0.4 * n, b"STATUS\n") for n in range(15)]
+    world = live_spin([*polls, (12.0, b"STATUS\n")], http=peeks)
+    assert float(ready_fields(world)["max_gap_ms"]) <= 12.0
+
+
+def test_a_slow_network_step_during_a_live_recording_does_not_make_the_next_sample_late():
+    # On the board a network step may cost milliseconds, not the simulator's
+    # usual fraction of one. Steps are only started early in the gap between
+    # two samples, so one that takes 4 ms still ends before the next is due.
+    peeks = [peek(1.2 + 0.2 * n, max(0, 20 * (n - 5))) for n in range(32)]
+    world = live_spin([(12.0, b"STATUS\n")], http=peeks, net_cost_ns=1_000_000, write_cost_ns=3_000_000)
+    answered = [item for item in world.exchanges if b"/api/peek" in item["request"] and 2.0 <= item["answered"] < 7.0]
+    assert len(answered) >= 24                                  # the page is still served through the recording
+    assert float(ready_fields(world)["max_gap_ms"]) <= 12.0
+    assert 529 <= int(ready_fields(world)["samples"]) <= 532
+
+
+def test_usb_command_during_a_live_recording_still_waits_for_the_end():
+    world = run(9.0, usb=[(1.0, b"ARM LIVE\n"), (3.0, b"STATUS\n")], gyro=spin(150, 2.0, 2.5))
+    (answered, line), = [(t, line) for t, line in world.usb_timed_lines if t >= 3.0]
+    assert line.startswith("READY samples=") and 7.0 <= answered <= 7.2
+
+
+def test_wifi_fault_during_a_live_recording_keeps_the_throw():
+    world = run(16.0, usb=[(1.0, b"ARM LIVE\n"), (12.0, b"STATUS\n")], gyro=spin(150, 2.0, 2.5),
+                http=[peek(2.9), peek(3.5)], accept_error=lambda t: 3.0 <= t < 3.1)
+    assert world.reloads == 0 and "accept failed" in world.console
+    ready = next(line for line in world.usb_lines if line.startswith("READY "))
+    assert 529 <= int(dict(part.split("=") for part in ready.split()[1:])["samples"]) <= 532
+
+
+def test_peek_sent_as_a_post_is_refused():
+    world = run(1.0, http=[(0.5, "POST", "/api/peek?from=0", b"")])
+    assert world.response("/api/peek?from=0")["status"] == 405
