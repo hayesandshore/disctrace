@@ -33,6 +33,9 @@ const INVERTED_LIFT_G = 0.25;
 const DRAG_WINDOW_MS = 600;
 const DRAG_STEP_MS = 200;
 const DRAG_SEARCH_HZ = 0.05;
+// Spin through the flight is read over this long either side of each row. Air
+// drag circles in the sensor's readings once a turn, so it averages out.
+const SPIN_HALF_WINDOW_MS = 100;
 // Wobble counts as settled below this off-axis turning rate, in degrees a second.
 const WOBBLE_SETTLED_DPS = 100;
 // The disc is at rest once the gyro has stayed this quiet for this long.
@@ -279,13 +282,49 @@ function speedAt(points, ms, fromMs, toMs) {
   return points[points.length - 1].mps;
 }
 
+/** Spin in RPM at each row of the flight, from the steady inward pull over a
+ *  short stretch around the row. Null outside the flight. The stretch stops
+ *  at the release, and just short of the knock of a landing. */
+function spinThroughFlight(rows, offset, radiusMm, releaseMs, landMs, landed) {
+  const out = new Array(rows.length).fill(null);
+  const endMs = landed ? landMs - 30 : landMs + 1;
+  let first = 0;      // rows[first] to rows[next - 1] are the stretch being averaged
+  let next = 0;
+  let sumX = 0;
+  let sumY = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const t = rows[i].t;
+    if (t < releaseMs || t > landMs) continue;
+    const fromMs = Math.max(releaseMs, t - SPIN_HALF_WINDOW_MS);
+    const toMs = Math.min(endMs, t + SPIN_HALF_WINDOW_MS);
+    while (next < rows.length && rows[next].t < toMs) {
+      sumX += rows[next].ax;
+      sumY += rows[next].ay;
+      next += 1;
+    }
+    while (first < next && rows[first].t < fromMs) {
+      sumX -= rows[first].ax;
+      sumY -= rows[first].ay;
+      first += 1;
+    }
+    const count = next - first;
+    if (count < 5) continue;
+    const pull = Math.hypot(sumX / count - offset.ax, sumY / count - offset.ay);
+    out[i] = pullToRadS(pull, radiusMm) * RPM_PER_RAD_S;
+  }
+  return out;
+}
+
 /** Everything the page says about the throw in a capture. `{ found: false }`
  *  when the recording holds no throw.
  *  - `handedness` is "right" or "left": a left-hander's spin is mirrored.
  *  - `distanceM` is an estimate of travel through the air, up to the landing or
  *    to the end of the recording when `complete` is false.
  *  - `speedMps` has one estimated airspeed per row, null outside the flight.
- *    `releaseSpeedMps` is the first reading, about 0.4 s after the release. */
+ *    `releaseSpeedMps` is the first reading, about 0.4 s after the release.
+ *    `speedToS` is when the last reading was taken: each needs 0.6 s of rows
+ *    around it, so rows after that time repeat it. Null with no reading.
+ *  - `spinRpm` has one estimated spin per row, null outside the flight. */
 export function analyseFlight(rows, {
   radiusMm, offset = DEFAULT_OFFSET_G, handedness = "right", dragConstant = DEFAULT_DRAG_CONSTANT,
 } = {}) {
@@ -322,6 +361,7 @@ export function analyseFlight(rows, {
     spinSign,
     spinReleaseRpm,
     spinLandRpm: span.complete ? spinAt(landMs - 350, landMs - 50) : null,
+    spinRpm: spinThroughFlight(rows, offset, radiusMm, releaseMs, landMs, span.complete),
     radius: radiusFromFlight(rows, offset, releaseMs + 450, landMs - 50),
     liftG,
     inverted,
@@ -330,6 +370,7 @@ export function analyseFlight(rows, {
     distanceM: integral === null ? null : dragConstant * integral,
     releaseSpeedMps: speed.length ? speed[0].mps : null,
     speedMps: rows.map((row) => speedAt(speed, row.t, releaseMs, landMs)),
+    speedToS: speed.length ? speed[speed.length - 1].ms / 1000 : null,
     wobble: wobbleThroughFlight(rows, releaseMs, landMs, span.complete, spinReleaseRpm),
     landing: span.complete ? landingDetails(rows, span.land, offset) : null,
   };

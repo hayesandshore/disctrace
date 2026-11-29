@@ -278,7 +278,7 @@ export function liveStats({ pod, flight }) {
   }
   return {
     title: flight.complete ? "Landed" : recording ? "In the air" : "Recording ended in flight",
-    note: "Speed and distance are estimates from air drag, from the rows so far.",
+    note: "Speed and distance are estimates from air drag, from the rows so far. The charts start at the release.",
     rows: [
       { name: "Throw type", value: TYPE[flight.type].value },
       { name: "Spin at release", value: flight.spinReleaseRpm === null ? "Not read" : `${whole(flight.spinReleaseRpm)} RPM` },
@@ -289,6 +289,39 @@ export function liveStats({ pod, flight }) {
       { name: "Time in air", value: time },
       { name: "Distance", value: distance },
     ],
+  };
+}
+
+/** The live charts: speed and spin against seconds since the release, drawn
+ *  as the rows arrive. rows: the rows so far. flight: flight.js's reading of
+ *  them. Null until a throw has been read. Returns { x, seconds, speed, spin }:
+ *  `x` has one time for each row of the flight so far, `seconds` is how far the
+ *  time axis runs, and each chart is { values, top }, one value per time and the
+ *  height its scale should at least reach. The frame is set from the release
+ *  figures and only widens a whole second at a time, so the lines grow across
+ *  it instead of being squeezed and stretched as rows arrive. */
+export function liveCharts({ rows, flight }) {
+  if (!flight?.found) return null;
+  const x = [];
+  const speed = [];
+  const spin = [];
+  rows.forEach((row, i) => {
+    const seconds = row.t / 1000;
+    if (seconds < flight.releaseS || seconds > flight.landS) return;
+    x.push(seconds - flight.releaseS);
+    // While the disc is in the air the line stops at the last reading: the
+    // rows after it only repeat that reading until the next one can be taken.
+    const carried = !flight.complete && flight.speedToS !== null && seconds > flight.speedToS + 1e-9;
+    speed.push(flight.speedMps[i] === null || carried ? null : flight.speedMps[i] * MPH_PER_MPS);
+    spin.push(flight.spinRpm[i]);
+  });
+  return {
+    x,
+    seconds: Math.max(3, Math.ceil(flight.flightS + 0.25)),
+    // Speed is highest at its first reading. Until there is one, a scale that suits most throws.
+    speed: { values: speed, top: flight.releaseSpeedMps === null ? 40 : flight.releaseSpeedMps * MPH_PER_MPS },
+    // Spin gets a tenth of headroom: just off the hand it can read above the release figure.
+    spin: { values: spin, top: flight.spinReleaseRpm === null ? 400 : 1.1 * flight.spinReleaseRpm },
   };
 }
 

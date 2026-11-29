@@ -13,7 +13,7 @@ import { analyse, DEFAULT_RADIUS_MM } from "./metrics.js";
 import { analyseFlight, tuneDragConstant, DEFAULT_DRAG_CONSTANT } from "./flight.js";
 import { lineChart, chartGroup } from "./chart.js";
 import {
-  podView, flightStats, measuredNote, tuningNote, historyLine, triggerNote, liveStats, liveSummary,
+  podView, flightStats, measuredNote, tuningNote, historyLine, triggerNote, liveStats, liveSummary, liveCharts,
 } from "./view.js";
 import { LiveFeed, noteTiming } from "./live.js";
 import { ConsoleLog, SITE_VERSION, describeTrace, environmentLines, hintFor, stateChanges } from "./diagnostics.js";
@@ -39,6 +39,7 @@ const USB = !WIFI && SerialTransport.supported && window.isSecureContext;
 const RADIUS_KEY = "disctrace.radiusMm.v2";
 const HANDEDNESS_KEY = "disctrace.handedness";
 const LIVE_KEY = "disctrace.live";
+const LIVE_CHART_HEIGHT = 132;   // pixels: two of them fit under the live numbers on a phone
 
 const client = new PodClient();
 const store = new ThrowStore();
@@ -55,9 +56,10 @@ const ui = {
   radiusMm: loadRadius(),
   handedness: loadHandedness(),
   live: loadLive(),       // the switch: read the rows while the pod records (firmware 2.2)
-  liveView: null,         // what the live card shows, or null when there is none
+  liveView: null,         // what the live card shows, with its charts, or null when there is none
   liveTiming: { typeAfterS: null, speedAfterS: null },
   liveWatched: false,     // the live rows showed this capture being recorded
+  liveInView: false,      // the live card has been brought onto the screen for this throw
 };
 window.disctrace = { client, store, ui };   // handle for debugging from the console
 
@@ -407,7 +409,7 @@ const feed = new LiveFeed({
         ui.liveTiming = noteTiming(ui.liveTiming, flight, capture.rows[capture.rows.length - 1].t);
       } catch { /* rows that cannot be read yet: the card says what it can */ }
     }
-    ui.liveView = liveStats({ pod: capture.state, flight });
+    ui.liveView = { ...liveStats({ pod: capture.state, flight }), charts: liveCharts({ rows: capture.rows, flight }) };
     renderLive();
   },
 });
@@ -419,7 +421,8 @@ function syncLive() {
   if (want && !feed.running) {
     ui.liveTiming = { typeAfterS: null, speedAfterS: null };
     ui.liveWatched = false;
-    ui.liveView = liveStats({ pod, flight: null });
+    ui.liveInView = false;
+    ui.liveView = { ...liveStats({ pod, flight: null }), charts: null };
     feed.start();
     renderLive();
   } else if (!want) {
@@ -467,8 +470,31 @@ function renderLive() {
     parts.push(el("dl", { class: "pod-facts live-facts" },
       ...view.rows.map((row) => el("div", {}, el("dt", { text: row.name }), el("dd", { text: row.value })))));
   }
+  // Speed and spin through the flight. The boxes go on the page first: a
+  // chart measures the space it has been given.
+  const speedBox = view.charts ? el("div") : null;
+  const spinBox = view.charts ? el("div") : null;
+  if (view.charts) parts.push(el("div", { class: "live-charts" }, speedBox, spinBox));
   parts.push(el("p", { class: "note live-note", text: view.note }));
   box.replaceChildren(...parts);
+  if (view.charts) {
+    const { x, seconds, speed, spin } = view.charts;
+    const group = chartGroup();
+    lineChart(speedBox, {
+      title: "Speed, estimated", unit: "mph", x, xMax: seconds, yFloor: speed.top, height: LIVE_CHART_HEIGHT, group,
+      series: [{ name: "From air drag", color: "var(--series-1)", values: speed.values }],
+    });
+    lineChart(spinBox, {
+      title: "Spin, estimated", unit: "RPM", x, xMax: seconds, yFloor: spin.top, height: LIVE_CHART_HEIGHT, group,
+      series: [{ name: "From the high-g sensor", color: "var(--series-2)", values: spin.values }],
+    });
+    if (!ui.liveInView) {
+      // Once a throw, as the charts first appear: on a phone the card is
+      // partly below the screen's edge. Does nothing if it is all in view.
+      ui.liveInView = true;
+      box.scrollIntoView({ block: "nearest" });
+    }
+  }
 }
 
 async function downloadAndSave() {

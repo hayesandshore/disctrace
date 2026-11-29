@@ -52,10 +52,15 @@ export function chartGroup() {
  *   x: seconds[], series: [{ name, color, values: (number|null)[] }],
  *   marks: [{ y, label }],          // optional horizontal reference lines
  *   group,                           // optional chartGroup()
+ *   xMax, yFloor,                    // optional: how far the x-axis runs and how high the y-axis at least
+ *                                    // reaches, for a chart whose line is still growing
+ *   height,                          // optional, in pixels
  * })
  * `color` is a CSS colour or custom property reference such as "var(--series-1)".
  */
-export function lineChart(container, { title, unit, x, series, marks = [], group }) {
+export function lineChart(container, {
+  title, unit, x, series, marks = [], group, xMax: xEnd = -Infinity, yFloor = 0, height = HEIGHT,
+}) {
   container.replaceChildren();
   const figure = html("figure", "chart");
   const caption = html("figcaption", "chart-caption");
@@ -91,12 +96,13 @@ export function lineChart(container, { title, unit, x, series, marks = [], group
     }
   }
   for (const mark of marks) high = Math.max(high, mark.y);
+  high = Math.max(high, yFloor);
   const reach = Math.max(high, -low) || 1;
   const yStep = niceStep(low < 0 ? reach * 2 : reach, 4);
   const yMax = Math.ceil(reach / yStep) * yStep;
   const yMin = low < 0 ? -yMax : 0;
   const xMin = x[0];
-  const xMax = x[x.length - 1];
+  const xMax = Math.max(x[x.length - 1], xEnd);
 
   const chart = { showAt: () => {} };
   let width = 0;
@@ -104,12 +110,12 @@ export function lineChart(container, { title, unit, x, series, marks = [], group
   function draw() {
     width = Math.max(280, Math.floor(plot.clientWidth || 640));
     const innerWidth = width - MARGIN.left - MARGIN.right;
-    const innerHeight = HEIGHT - MARGIN.top - MARGIN.bottom;
+    const innerHeight = height - MARGIN.top - MARGIN.bottom;
     const sx = (value) => MARGIN.left + ((value - xMin) / (xMax - xMin || 1)) * innerWidth;
     const sy = (value) => MARGIN.top + (1 - (value - yMin) / (yMax - yMin)) * innerHeight;
 
     const root = svg("svg", {
-      width, height: HEIGHT, viewBox: `0 0 ${width} ${HEIGHT}`, role: "img", tabindex: "0",
+      width, height, viewBox: `0 0 ${width} ${height}`, role: "img", tabindex: "0",
       "aria-label": `${title}, ${unit}, over ${formatValue(xMax - xMin)} seconds. `
         + "Use the left and right arrow keys to read values.",
     });
@@ -129,7 +135,7 @@ export function lineChart(container, { title, unit, x, series, marks = [], group
     // x tick labels in seconds since the trigger.
     const xStep = niceStep(xMax - xMin, Math.max(3, Math.floor(innerWidth / 90)));
     for (let value = Math.ceil(xMin / xStep) * xStep; value <= xMax + xStep / 1000; value += xStep) {
-      const label = svg("text", { x: sx(value), y: HEIGHT - 8, "text-anchor": "middle", class: "chart-tick" });
+      const label = svg("text", { x: sx(value), y: height - 8, "text-anchor": "middle", class: "chart-tick" });
       label.textContent = `${formatTick(Math.abs(value) < xStep / 1000 ? 0 : value)} s`;
       root.append(label);
     }
@@ -161,7 +167,7 @@ export function lineChart(container, { title, unit, x, series, marks = [], group
     }
 
     // Hover layer: crosshair, a dot per series, and the tooltip.
-    const cross = svg("line", { y1: MARGIN.top, y2: HEIGHT - MARGIN.bottom, class: "chart-cross", visibility: "hidden" });
+    const cross = svg("line", { y1: MARGIN.top, y2: height - MARGIN.bottom, class: "chart-cross", visibility: "hidden" });
     root.append(cross);
     const dots = series.map((line) => {
       const dot = svg("circle", { r: 4, class: "chart-dot", visibility: "hidden" });

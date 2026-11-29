@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  podView, flightStats, measuredNote, tuningNote, historyLine, triggerNote, liveStats, liveSummary,
+  podView, flightStats, measuredNote, tuningNote, historyLine, triggerNote, liveStats, liveSummary, liveCharts,
 } from "../js/view.js";
 
 const base = {
@@ -424,4 +424,107 @@ test("a live recording no longer says the pod answers nothing", () => {
   assert.doesNotMatch(live.detail, /answers nothing/);
   assert.match(live.detail, /saved by itself/);
   assert.match(view({ pod: "RECORDING", firmware: "2.2.0" }).detail, /answers nothing/);
+});
+
+// Live charts: speed and spin through the flight, drawn as the rows arrive -------------------------
+// Rows every 0.1 s from 0.1 s before the release, with the flight's per-row speed and spin.
+// The speed has a reading every 0.2 s, the last one 0.3 to 0.5 s short of the newest row; flight.js
+// repeats it on the rows after, and speedToS says when it was taken.
+function arriving({ flightS, landed = false, afterS = 0, speedFrom = 0.8, releaseSpeedMps = 16.8, spinReleaseRpm = 681 }) {
+  const rows = [];
+  const speedMps = [];
+  const spinRpm = [];
+  const releaseS = 0.12;
+  const readTo = Math.floor((flightS - 0.3) * 5 + 1e-9) / 5;     // seconds since release of the last reading
+  for (let step = -1; step <= Math.round((flightS + afterS) * 10); step++) {
+    const sinceRelease = step / 10;
+    rows.push({ t: Math.round((releaseS + sinceRelease) * 1000) });
+    const flying = sinceRelease >= 0 && sinceRelease <= flightS + 1e-9;
+    speedMps.push(flying && flightS >= speedFrom ? releaseSpeedMps - Math.min(sinceRelease, readTo) : null);
+    spinRpm.push(flying ? spinReleaseRpm - 10 * sinceRelease : null);
+  }
+  return {
+    rows,
+    flight: {
+      found: true, complete: landed, releaseS, landS: releaseS + flightS, flightS, speedMps, spinRpm,
+      releaseSpeedMps: flightS >= speedFrom ? releaseSpeedMps : null, spinReleaseRpm,
+      speedToS: flightS >= speedFrom ? releaseS + readTo : null,
+    },
+  };
+}
+const close = (actual, expected, what) => assert.ok(Math.abs(actual - expected) < 1e-6, `${what}: ${actual} is not ${expected}`);
+
+test("there are no live charts until a throw has been read from the rows", () => {
+  assert.equal(liveCharts({ rows: [], flight: null }), null);
+  assert.equal(liveCharts({ rows: [{ t: 0 }], flight: { found: false } }), null);
+});
+
+test("the live charts run in seconds since the release, one point for each row of the flight so far", () => {
+  const charts = liveCharts(arriving({ flightS: 0.6 }));
+  assert.equal(charts.x.length, 7);                 // the row before the release is left out
+  charts.x.forEach((value, i) => close(value, i / 10, `x[${i}]`));
+  assert.equal(charts.spin.values.length, 7);
+  assert.equal(charts.speed.values.length, 7);
+});
+
+test("the live spin chart is in RPM and the live speed chart in mph", () => {
+  const charts = liveCharts(arriving({ flightS: 1.5 }));
+  close(charts.spin.values[0], 681, "spin at release");
+  close(charts.spin.values[10], 671, "spin a second in");
+  close(charts.speed.values[0], 16.8 * 2.23694, "speed at release, mph");
+  close(charts.speed.values[10], 15.8 * 2.23694, "speed a second in, mph");
+});
+
+test("in the air, the live speed line stops at its last reading instead of being carried on flat", () => {
+  // 1.5 s into the flight the last reading is from 1.2 s. The spin line runs to the newest row.
+  const charts = liveCharts(arriving({ flightS: 1.5 }));
+  assert.equal(charts.x.length, 16);
+  close(charts.speed.values[12], 15.6 * 2.23694, "speed at the last reading, mph");
+  assert.deepEqual(charts.speed.values.slice(13), [null, null, null]);
+  assert.ok(charts.spin.values.slice(13).every((value) => value !== null));
+});
+
+test("at the landing the live speed line runs to the landing, as on the saved throw", () => {
+  const charts = liveCharts(arriving({ flightS: 2.0, landed: true, afterS: 1.0 }));
+  assert.ok(charts.speed.values.every((value) => value !== null));
+  close(charts.speed.values[20], charts.speed.values[17], "the last reading, carried to the landing");
+});
+
+test("the live card says where its charts start", () => {
+  assert.match(liveStats({ pod: "RECORDING", flight: flying }).note, /charts start at the release/);
+});
+
+test("the live speed chart is empty, not zero, until the speed can be read", () => {
+  const charts = liveCharts(arriving({ flightS: 0.6 }));
+  assert.ok(charts.speed.values.every((value) => value === null));
+  assert.ok(charts.spin.values.every((value) => value !== null));
+});
+
+test("after the landing the live charts stop at the landing", () => {
+  const charts = liveCharts(arriving({ flightS: 2.0, landed: true, afterS: 1.5 }));
+  assert.equal(charts.x.length, 21);
+  close(charts.x[20], 2.0, "the last point");
+});
+
+test("the live charts' time axis is three seconds wide and widens a whole second at a time", () => {
+  const seconds = (flightS) => liveCharts(arriving({ flightS })).seconds;
+  assert.equal(seconds(0.6), 3);
+  assert.equal(seconds(2.7), 3);
+  assert.equal(seconds(2.8), 4);                    // before the line reaches the edge
+  assert.equal(seconds(3.7), 4);
+  assert.equal(seconds(3.8), 5);
+});
+
+test("the live charts' scales are set from the release figures, so the lines grow in a steady frame", () => {
+  const early = liveCharts(arriving({ flightS: 1.0 }));
+  const late = liveCharts(arriving({ flightS: 2.6 }));
+  // Spin gets a tenth of headroom, for the moment of release. Speed is highest at its first reading.
+  close(early.spin.top, 1.1 * 681, "spin scale");
+  close(early.speed.top, 16.8 * 2.23694, "speed scale");
+  assert.equal(late.spin.top, early.spin.top);
+  assert.equal(late.speed.top, early.speed.top);
+});
+
+test("the live speed chart has a placeholder scale until the speed can be read", () => {
+  assert.equal(liveCharts(arriving({ flightS: 0.6 })).speed.top, 40);
 });

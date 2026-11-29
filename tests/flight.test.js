@@ -506,3 +506,91 @@ for (const { n } of FIELD) {
     within(landed.flightS, whole.flightS, 0.011, "time in air, s");
   });
 }
+
+// Spin through the flight ---------------------------------------------------------------------
+test("spin through the flight has one value for each row, and none outside the flight", () => {
+  const rows = throwCapture({ spinRpm: 600, releaseMs: 200, flightMs: 2500 });
+  const flight = analyseFlight(rows, { radiusMm: 26.8 });
+  assert.equal(flight.spinRpm.length, rows.length);
+  rows.forEach((row, i) => {
+    const flying = row.t / 1000 >= flight.releaseS && row.t / 1000 <= flight.landS;
+    if (!flying) assert.equal(flight.spinRpm[i], null, `row at ${row.t} ms is outside the flight`);
+  });
+  assert.ok(flight.spinRpm.some((value) => value !== null));
+});
+
+test("spin through the flight reads the true spin, above the gyro's limit", () => {
+  const rows = throwCapture({ spinRpm: 600, dragG: (s) => 0.5 * Math.exp(-s) });
+  const flight = analyseFlight(rows, { radiusMm: 26.8 });
+  const values = flight.spinRpm.filter((value) => value !== null);
+  assert.ok(values.length > 200);
+  for (const value of values) within(value, 600, 12, "spin in flight, RPM");     // within 2 %
+});
+
+test("spin through the flight is steady from row to row, with the drag's circling averaged out", () => {
+  // Read one row at a time, half a g of drag on a 300 RPM throw swings the figure by about 25 RPM.
+  const rows = throwCapture({ spinRpm: 300, dragG: () => 0.5 });
+  const flight = analyseFlight(rows, { radiusMm: 26.8 });
+  const values = flight.spinRpm.filter((value) => value !== null).slice(15, -15);
+  for (let i = 1; i < values.length; i++) within(values[i], values[i - 1], 3, "spin, one row to the next");
+});
+
+test("spin through the flight follows a spin that is slowing down", () => {
+  // Made of short stretches at 600, 560 and 520 RPM.
+  const rows = [];
+  [600, 560, 520].forEach((spinRpm, part) => {
+    const piece = throwCapture({ spinRpm, releaseMs: 200, flightMs: 3000 });
+    rows.push(...piece.filter((row) => (part === 0 ? row.t < 1200 : part === 1 ? row.t >= 1200 && row.t < 2200 : row.t >= 2200)));
+  });
+  const flight = analyseFlight(rows, { radiusMm: 26.8 });
+  const at = (ms) => flight.spinRpm[rows.findIndex((row) => row.t >= ms)];
+  within(at(700), 600, 12);
+  within(at(1700), 560, 12);
+  within(at(2700), 520, 12);
+});
+
+for (const { n } of FIELD) {
+  test(`field throw ${n}: spin through the flight starts at the release figure and ends at the landing figure`, () => {
+    const rows = fieldRows(n);
+    const flight = analyseFlight(rows, { radiusMm: 26.8 });
+    const at = (seconds) => flight.spinRpm[rows.findIndex((row) => row.t / 1000 >= seconds)];
+    within(at(flight.releaseS + 0.3), flight.spinReleaseRpm, 0.03 * flight.spinReleaseRpm, "spin 0.3 s after release");
+    within(at(flight.landS - 0.2), flight.spinLandRpm, 0.03 * flight.spinLandRpm, "spin 0.2 s before landing");
+  });
+
+  test(`field throw ${n}: spin through a flight that is still arriving has a value up to the newest row`, () => {
+    const rows = fieldRows(n);
+    const whole = analyseFlight(rows, { radiusMm: 26.8 });
+    const soon = soFar(rows, whole.releaseS, 1.2);
+    const early = analyseFlight(soon, { radiusMm: 26.8 });
+    assert.notEqual(early.spinRpm[soon.length - 1], null);
+    // What it said a second in still stands when the whole flight is in.
+    const index = soon.findIndex((row) => row.t / 1000 >= whole.releaseS + 0.8);
+    within(early.spinRpm[index], whole.spinRpm[index], 0.5, "spin 0.8 s after release, read early and late");
+  });
+}
+
+// Where the speed readings end --------------------------------------------------------------------
+for (const { n } of FIELD) {
+  test(`field throw ${n}: the flight says when its last speed reading was taken`, () => {
+    const rows = fieldRows(n);
+    const whole = analyseFlight(rows, { radiusMm: 26.8 });
+    // Each reading needs 0.6 s of rows around it, so the last one sits 0.3 to 0.55 s short of the end.
+    const soon = soFar(rows, whole.releaseS, 1.5);
+    const early = analyseFlight(soon, { radiusMm: 26.8 });
+    const lastRowS = soon[soon.length - 1].t / 1000;
+    assert.ok(early.speedToS <= lastRowS - 0.3 && early.speedToS >= lastRowS - 0.55, `last reading at ${early.speedToS} s, rows to ${lastRowS} s`);
+    assert.ok(whole.speedToS <= whole.landS - 0.3 && whole.speedToS >= whole.landS - 0.55);
+    // After it, the per-row speed only repeats that reading.
+    const after = soon.map((row, i) => (row.t / 1000 > early.speedToS ? early.speedMps[i] : null)).filter((value) => value !== null);
+    assert.ok(after.length >= 25 && after.every((value) => value === after[0]));
+  });
+}
+
+test("a flight too short for a speed reading has no time for one", () => {
+  const rows = throwCapture({ flightMs: 500 });
+  const flight = analyseFlight(rows, { radiusMm: 26.8 });
+  assert.equal(flight.found, true);
+  assert.equal(flight.releaseSpeedMps, null);
+  assert.equal(flight.speedToS, null);
+});

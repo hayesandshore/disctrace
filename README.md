@@ -65,6 +65,8 @@ With the switch on:
 
 - **Arm** sends `ARM LIVE`. The pod records exactly as before, and while it records it also answers the page's requests for the rows so far, about five a second.
 - The page runs its usual throw calculation on those rows. A live card under the pod panel fills in as it can: throw type and spin half a second after release, speed at 0.8 s, then time in air and distance so far, and the final time and distance at the landing.
+- Under the numbers, two charts draw the estimated speed and spin through the flight as the rows arrive, against seconds since the release. The frame is set from the release figures and the time axis only widens a whole second at a time, so the lines grow from left to right instead of being rescaled. The speed line stops at its last reading, which needs 0.6 s of rows around it, so it runs 0.3 to 0.5 s behind the spin line until the landing.
+- On a phone the page scrolls once, as the charts appear, so the whole card is on the screen.
 - When the recording ends, the page downloads and saves the throw without being asked and opens it as usual. The saved throw is the normal download, not the live rows.
 - The diagnostics console gets one line per throw, for example `Live: 40 answers, 0 missed. Type and spin showed 0.6 s after release, speed 0.8 s after.`
 
@@ -72,10 +74,11 @@ With the switch off, or with any other firmware, nothing changes.
 
 What was checked, and what was not:
 
-- The five field throws were played through the unmodified 2.2.0 firmware file on a computer, with this page in Chrome. On every one, type and spin showed 0.5 to 0.6 s after release and speed 0.8 to 0.9 s after, and the live card ended on the same numbers as the saved throw.
+- The five field throws were played through the unmodified 2.2.0 firmware file on a computer, with this page in Chrome. On every one, type and spin showed 0.5 to 0.6 s after release and speed 0.7 to 0.9 s after, and the live card ended on the same numbers as the saved throw. On the charts, a point once drawn moved by less than a pixel, the spin scale never changed, the speed scale changed at most once (when the first reading replaced the placeholder scale), and the time axis widened once on the two flights longer than 2.75 s.
 - Not checked: the real board. Answering the page while recording could stretch the gaps between samples. Compare **Longest gap** on a live throw with one armed with the switch off. The field throws of 27 November had longest gaps of 11 to 17 ms.
 - Not checked: whether Wi-Fi reaches a spinning disc in flight. If requests go unanswered the card stays empty, the console line counts them as missed, and the throw is still recorded and saved.
 - The distance so far can move by about a foot as rows arrive. The speed is as unverified live as it is on the throw page.
+- The live spin line is read over 0.2 s around each row, so it is smoother than the row-by-row estimate on the saved throw's Spin chart. The live speed line is the saved throw's speed chart.
 
 **Use simulated pod** shows the live card without the disc: turn the switch on, arm, and press **Simulate a throw**.
 
