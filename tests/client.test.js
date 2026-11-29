@@ -646,3 +646,50 @@ test("a simulated 2.2 pod keeps an armed timeout for the next STATUS instead of 
   assert.equal(client.state.pod, "IDLE");
   assert.match(client.state.notice, /timed out/);
 });
+
+test("what the live rows show is not lost when a STATUS is already on its way", async () => {
+  // The page asks STATUS every two seconds. One sent just before the recording
+  // ends is answered RECORDING; the live rows then show READY while that
+  // answer is still on its way. The pod must be asked again, not left for the
+  // next poll two seconds later.
+  const sent = [];
+  const transport = {
+    kind: "fake", name: "Scripted pod",
+    connect: async () => {}, disconnect: async () => {},
+    write: async (text) => {
+      sent.push(text.trim());
+    },
+  };
+  const client = new PodClient({ busyAfterMs: 100000, replyTimeoutMs: 2000, pollMs: 100000 });
+  const connecting = client.connect(transport);
+  await until(() => sent.length === 1, "the first STATUS");
+  transport.onData("RECORDING\r\n");
+  await until(() => sent.length === 2, "INFO");
+  transport.onData("DGT-1 fw=2.2.0 target_hz=100 window_s=5 pre=30 cols=9 live=1\r\n");
+  await connecting;
+  assert.equal(client.state.pod, "RECORDING");
+
+  const poll = client.refresh();
+  await until(() => sent.length === 3, "the poll's STATUS");
+  client.observe("READY");                      // the live rows: the recording has ended
+  transport.onData("RECORDING\r\n");            // the poll's answer, from just before it ended
+  await poll;
+  await until(() => sent.length === 4, "a STATUS asked because of the live rows", 500);
+  assert.equal(sent[3], "STATUS");
+  transport.onData("READY samples=531 peak_g=24.04 peak_abs_rpm=NEAR_LIMIT max_gap_ms=11.1\r\n");
+  await until(() => client.state.pod === "READY", "READY");
+  assert.equal(client.state.summary.samples, 531);
+  await client.disconnect();
+});
+
+test("the live rows showing the same news twice ask the pod once", async () => {
+  const { sim, client } = await setupLive({ pollMs: 100000, busyAfterMs: 100000 });
+  await client.arm({ live: true });
+  sim.throwDisc("throw");
+  await until(() => sim.state === "READY", "the end of the recording");
+  const before = sim.received.length;
+  client.observe("READY");
+  client.observe("READY");
+  await until(() => client.state.pod === "READY", "READY");
+  assert.equal(sim.received.length, before + 1);
+});

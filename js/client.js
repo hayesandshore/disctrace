@@ -31,6 +31,7 @@ export class PodClient {
     this.intentional = false;  // true once the user asked to disconnect
     this.pollTimer = null;
     this.polling = false;
+    this.observing = false;    // a STATUS asked because of what the live rows showed is outstanding
     this.state = {
       link: "disconnected",    // disconnected | connecting | connected | reconnecting
       pod: "UNKNOWN",          // UNKNOWN | IDLE | ARMED | RECORDING | READY | SENSOR_ERROR
@@ -268,10 +269,12 @@ export class PodClient {
     if (pod === "RECORDING") {
       this.set({ pod: "RECORDING" });
     } else if (pod === "READY" || pod === "IDLE" || pod === "SENSOR_ERROR") {
-      if (this.pending || this.dump || this.polling) return;   // already being asked
-      this.polling = true;
+      // Asked even if a STATUS is on its way: that one may have been answered
+      // just before the change, and the next poll is up to two seconds off.
+      if (this.observing) return;               // already being asked because of the live rows
+      this.observing = true;
       this.check().catch(() => {}).finally(() => {
-        this.polling = false;
+        this.observing = false;
       });
     }
   }

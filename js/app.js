@@ -358,6 +358,7 @@ async function run(task) {
   }
   ui.busy = false;
   renderPod();
+  saveLiveThrow();    // a live throw that ended while this was running still gets saved
 }
 
 async function connect(transport) {
