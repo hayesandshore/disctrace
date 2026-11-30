@@ -14,7 +14,7 @@ import { analyseFlight, tuneDragConstant, DEFAULT_DRAG_CONSTANT } from "./flight
 import { lineChart, chartGroup } from "./chart.js";
 import {
   podView, flightStats, measuredNote, tuningNote, historyLine, triggerNote, liveStats, liveSummary, liveCharts,
-  batteryView, findView,
+  batteryView, findView, findSummary,
 } from "./view.js";
 import { LiveFeed, noteTiming } from "./live.js";
 import { SignalTrack, VitalsFeed, tickEveryMs, vitalsWanted } from "./find.js";
@@ -69,6 +69,7 @@ const ui = {
   finding: false,         // the finder is open
   findAnswered: false,    // the pod has answered since the finder was opened
   findSound: true,        // the finder ticks and buzzes
+  findStats: null,        // what the open finder has seen: { answers, misses, weakest, strongest }
 };
 window.disctrace = { client, store, ui };   // handle for debugging from the console
 
@@ -476,11 +477,18 @@ const vitalsFeed = new VitalsFeed({
     renderBattery();
     if (!ui.finding) return;
     ui.findAnswered = true;
-    if (reading.rssi !== null) track.add(reading.rssi, Date.now());
+    ui.findStats.answers += 1;
+    if (reading.rssi !== null) {
+      track.add(reading.rssi, Date.now());
+      ui.findStats.weakest = Math.min(ui.findStats.weakest ?? reading.rssi, reading.rssi);
+      ui.findStats.strongest = Math.max(ui.findStats.strongest ?? reading.rssi, reading.rssi);
+    }
     renderFind();
   },
   onMiss: () => {
-    if (ui.finding) renderFind();
+    if (!ui.finding) return;
+    ui.findStats.misses += 1;
+    renderFind();
   },
 });
 
@@ -557,6 +565,7 @@ function tickFind() {
 function openFind() {
   ui.finding = true;
   ui.findAnswered = false;
+  ui.findStats = { answers: 0, misses: 0, weakest: null, strongest: null };
   track.reset();
   findParts.title = el("h2", { class: "find-title" });
   findParts.number = el("span");
@@ -593,6 +602,7 @@ function openFind() {
 
 function closeFind() {
   ui.finding = false;
+  say("note", findSummary(ui.findStats));
   clearTimeout(tickTimer);
   tickTimer = null;
   const box = $("#find");

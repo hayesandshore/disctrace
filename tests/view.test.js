@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   podView, flightStats, measuredNote, tuningNote, historyLine, triggerNote, liveStats, liveSummary, liveCharts,
-  batteryView, findView,
+  batteryView, findView, findSummary,
 } from "../js/view.js";
 
 const base = {
@@ -593,4 +593,16 @@ test("the finder gives closeness as a number and the raw signal beside it", () =
   assert.equal(view.closeness, 54);
   assert.equal(view.signal, "-58 dBm");
   assert.match(view.detail, /not a distance/);
+});
+
+test("closing the finder leaves one console line: answers, misses and the range of signal seen", () => {
+  assert.equal(findSummary({ answers: 83, misses: 2, weakest: -83, strongest: -40 }),
+    "Finder: 83 answers, 2 missed. Signal from -83 dBm to -40 dBm.");
+});
+
+test("the finder's console line says when the pod never answered, and when it gave no signal strength", () => {
+  assert.equal(findSummary({ answers: 0, misses: 6, weakest: null, strongest: null }),
+    "Finder: the pod answered none of 6 requests.");
+  assert.equal(findSummary({ answers: 12, misses: 0, weakest: null, strongest: null }),
+    "Finder: 12 answers, 0 missed. The pod gave no signal strength.");
 });

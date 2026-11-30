@@ -59,7 +59,7 @@ The copy of this page on GitHub Pages cannot reach a pod on Wi-Fi: browsers stop
 
 ## Live numbers during the throw (a test)
 
-With firmware 2.2.0 the page can show a throw while the disc is still in the air. It is a switch in the pod panel, **Live numbers during the throw**, off by default and shown only when the pod says it can do it.
+With firmware 2.2.0 or later the page can show a throw while the disc is still in the air. It is a switch in the pod panel, **Live numbers during the throw**, off by default and shown only when the pod says it can do it.
 
 With the switch on:
 
@@ -81,6 +81,24 @@ What was checked, and what was not:
 - The live spin line is read over 0.2 s around each row, so it is smoother than the row-by-row estimate on the saved throw's Spin chart. The live speed line is the saved throw's speed chart.
 
 **Use simulated pod** shows the live card without the disc: turn the switch on, arm, and press **Simulate a throw**.
+
+## Battery level and Find the disc (a test)
+
+With firmware 2.3.0 the page asks the pod for two more things: its battery level, and how strongly the pod hears this phone.
+
+- **Battery** shows next to Disconnect, as percent and volts, and reads `Battery low:` under 15%. The page asks every 30 seconds, and not while the pod is armed or recording.
+- **Find the disc** opens a signal meter for a disc that is lost nearby. The closeness number goes from 0 to 100 and a tick and buzz speed up as the signal gets stronger. It is a signal strength: it is not a distance and it cannot tell which way the disc is. It keeps asking while the link is down, says **Out of reach**, and starts again by itself when the phone is back on the pod's Wi-Fi.
+- Closing the finder leaves one line in the diagnostics console, for example `Finder: 141 answers, 3 missed. Signal from -86 dBm to -39 dBm.`
+
+Both show only for a pod that says it can report them, so nothing changes with older firmware.
+
+What was checked, and what was not:
+
+- The unmodified 2.3.0 firmware file was run on a computer with a stand-in battery gauge and radio, and this page in Chrome: the battery line, the meter following a signal that rose and fell, Out of reach and recovery when the pod went away and came back, and a live throw afterwards with no vitals requests while the pod was armed or recording.
+- Not checked: the real board. Which battery gauge it carries, and whether its CircuitPython reports signal strength, show on the first power-up. See `firmware/WIFI.md`.
+- Not known: how signal strength falls with distance for a disc lying on grass. That decides whether the meter is any use, and the walk test in `firmware/WIFI.md` is how to find out. The closeness scale (-90 dBm is 0, -30 dBm is 100) is a first guess.
+
+**Use simulated pod** has the battery line and the finder, with a **Simulated distance to the disc** slider in Pod tools.
 
 ## The spin estimate
 
@@ -117,8 +135,9 @@ A recording that ends before the landing shows "At least" and "Over". A recordin
 | `js/protocol.js` | The pod's text protocol: splitting lines, reading replies, validating a download. |
 | `js/client.js` | Connect, STATUS, ARM (or ARM LIVE), CANCEL, DUMP, INFO, BENCH, reconnecting. Never sends ARM on its own. |
 | `js/transport-ble.js` | Web Bluetooth link (Nordic UART Service). |
-| `js/transport-wifi.js` | Wi-Fi link to a pod that serves this page (firmware 2.1.0 and 2.2.0). |
+| `js/transport-wifi.js` | Wi-Fi link to a pod that serves this page (firmware 2.1.0 and later). |
 | `js/live.js` | Live numbers: reads the rows a 2.2.0 pod sends while it records, joins them, keeps asking. |
+| `js/find.js` | Battery and finder: reads the vitals a 2.3.0 pod reports, turns signal strength into closeness, keeps asking. |
 | `js/transport-serial.js` | USB link to the same firmware, through the browser's Web Serial API. |
 | `js/transport-sim.js` | The simulated pod. |
 | `js/metrics.js` | Spin estimate, sensor distance check, capture numbers. |
@@ -127,6 +146,6 @@ A recording that ends before the landing shows "At least" and "Over". A recordin
 | `js/diagnostics.js` | The diagnostics console's checks and wording. |
 | `js/chart.js`, `js/store.js`, `js/app.js` | Charts, saved throws (IndexedDB), page wiring. |
 | `tests/` | Tests for the logic above. Run `npm test` (needs Node 22 or later, nothing to install). `tests/fixtures/field-2026-11-27/` holds six real captures from the pod. |
-| `firmware/` | The pod's CircuitPython firmware (1.0.2 and 1.1.2 for Bluetooth, 2.1.0 for Wi-Fi and USB, 2.2.0 for the same with live numbers), its simulator tests and install notes. Start with `firmware/CHANGES.md`, or `firmware/WIFI.md` for Wi-Fi. |
+| `firmware/` | The pod's CircuitPython firmware (1.0.2 and 1.1.2 for Bluetooth, 2.1.0 for Wi-Fi and USB, 2.2.0 for the same with live numbers, 2.3.0 adding battery level and the finder), its simulator tests and install notes. Start with `firmware/CHANGES.md`, or `firmware/WIFI.md` for Wi-Fi. |
 
-`protocol.js`, `client.js`, `live.js`, `metrics.js`, `flight.js` and `view.js` use no browser features, so a native iPhone app could reuse their rules.
+`protocol.js`, `client.js`, `live.js`, `find.js`, `metrics.js`, `flight.js` and `view.js` use no browser features, so a native iPhone app could reuse their rules.

@@ -349,6 +349,16 @@ export function batteryView(vitals) {
   return { text: `${low ? "Battery low:" : "Battery"} ${percent}%${volts}`, low };
 }
 
+/** The console line left when the finder closes. With the distances walked,
+ *  it is the record of how signal strength falls with distance. */
+export function findSummary({ answers, misses, weakest, strongest }) {
+  if (!answers) return `Finder: the pod answered none of ${misses} requests.`;
+  const counts = `Finder: ${answers} answers, ${misses} missed.`;
+  return weakest === null
+    ? `${counts} The pod gave no signal strength.`
+    : `${counts} Signal from ${weakest} dBm to ${strongest} dBm.`;
+}
+
 const FIND_TITLE = { closer: "Getting closer", further: "Getting further", steady: "About the same" };
 
 /** The finder's meter. reading: the signal track's { rssi, closeness, trend }
