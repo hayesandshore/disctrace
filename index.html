@@ -12,7 +12,9 @@
   <header class="top">
     <h1>DiscTrace bench</h1>
     <p class="link-line"><span id="link-text">Not connected</span>
-      <button type="button" id="link-disconnect" class="text-button" hidden>Disconnect</button></p>
+      <button type="button" id="link-disconnect" class="text-button" hidden>Disconnect</button>
+      <span id="battery" class="battery" hidden></span>
+      <button type="button" id="find-open" class="text-button" hidden>Find the disc</button></p>
   </header>
 
   <div class="layout">
@@ -20,6 +22,7 @@
       <section class="pod" id="pod" aria-label="Pod"></section>
       <p id="pod-status" class="sr-only" role="status"></p>
       <section class="live" id="live" aria-label="Live numbers" hidden></section>
+      <section class="find" id="find" aria-label="Find the disc" hidden></section>
 
       <section class="tools" aria-label="Pod tools">
         <details id="tools-details">

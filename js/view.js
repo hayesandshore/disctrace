@@ -338,6 +338,46 @@ export function liveSummary({ answers, misses, typeAfterS, speedAfterS }) {
     : `${counts} ${type}, speed ${speedAfterS.toFixed(1)} s after.`;
 }
 
+/** The battery line, from the pod's vitals: { text, low }, or null when the
+ *  pod gave no battery reading. The gauge can read a little over 100% on a
+ *  full battery and under 0% on a flat one. */
+export function batteryView(vitals) {
+  if (!vitals || vitals.batPct === null) return null;
+  const percent = Math.round(Math.min(100, Math.max(0, vitals.batPct)));
+  const low = percent < 15;
+  const volts = vitals.batV === null ? "" : `, ${vitals.batV.toFixed(2)} V`;
+  return { text: `${low ? "Battery low:" : "Battery"} ${percent}%${volts}`, low };
+}
+
+const FIND_TITLE = { closer: "Getting closer", further: "Getting further", steady: "About the same" };
+
+/** The finder's meter. reading: the signal track's { rssi, closeness, trend }
+ *  or null. misses: requests in a row the pod has not answered. answered:
+ *  whether the pod has answered at all. Returns { title, detail, closeness,
+ *  signal }, with closeness null when there is nothing to put on the bar. */
+export function findView({ reading, misses, answered }) {
+  if (misses >= 3) {
+    return {
+      title: "Out of reach", closeness: null, signal: "",
+      detail: "The pod is not answering. Walk towards where the disc went: the meter starts when this device is back on the pod's Wi-Fi.",
+    };
+  }
+  if (!reading) {
+    return answered
+      ? {
+        title: "No signal reading", closeness: null, signal: "",
+        detail: "The pod answered, but could not say how strongly it hears this phone.",
+      }
+      : { title: "Listening for the pod", closeness: null, signal: "", detail: "Asking the pod how strongly it hears this phone." };
+  }
+  return {
+    title: FIND_TITLE[reading.trend] ?? "Signal found",
+    closeness: reading.closeness,
+    signal: `${Math.round(reading.rssi)} dBm`,
+    detail: "Higher is closer. It is a signal strength, not a distance, and it cannot tell which way: walk, and follow the number up.",
+  };
+}
+
 /** What the throw page says beside the measured-distance box. */
 export function measuredNote({ estimateM, measuredFt }) {
   if (measuredFt === null || measuredFt === undefined) return "Type the tape or GPS distance to check the estimate and tune it.";

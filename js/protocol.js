@@ -75,6 +75,7 @@ export function classify(line) {
         fw: kv.fw, targetHz: Number(kv.target_hz), windowS: Number(kv.window_s),
         pre: Number(kv.pre), cols: Number(kv.cols),
         live: kv.live === "1",   // firmware 2.2: can send the rows so far while it records
+        vitals: kv.vitals === "1",   // firmware 2.3: can report its battery and how strongly it hears the phone
       },
     };
   }

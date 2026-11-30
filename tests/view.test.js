@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   podView, flightStats, measuredNote, tuningNote, historyLine, triggerNote, liveStats, liveSummary, liveCharts,
+  batteryView, findView,
 } from "../js/view.js";
 
 const base = {
@@ -527,4 +528,69 @@ test("the live charts' scales are set from the release figures, so the lines gro
 
 test("the live speed chart has a placeholder scale until the speed can be read", () => {
   assert.equal(liveCharts(arriving({ flightS: 0.6 })).speed.top, 40);
+});
+
+// Battery and finder (firmware 2.3) ---------------------------------------------------------------
+test("the battery line gives percent and volts", () => {
+  assert.deepEqual(batteryView({ batV: 3.92, batPct: 71.4, rssi: -58 }), { text: "Battery 71%, 3.92 V", low: false });
+});
+
+test("there is no battery line without a battery reading", () => {
+  assert.equal(batteryView(null), null);
+  assert.equal(batteryView({ batV: null, batPct: null, rssi: -58 }), null);
+});
+
+test("a battery under 15% is called low", () => {
+  assert.deepEqual(batteryView({ batV: 3.52, batPct: 12.2, rssi: null }), { text: "Battery low: 12%, 3.52 V", low: true });
+  assert.equal(batteryView({ batV: 3.6, batPct: 15, rssi: null }).low, false);
+});
+
+test("a gauge reading over 100% or under 0% is shown as 100% or 0%", () => {
+  assert.equal(batteryView({ batV: 4.2, batPct: 101.6, rssi: null }).text, "Battery 100%, 4.20 V");
+  assert.equal(batteryView({ batV: 3.1, batPct: -0.4, rssi: null }).text, "Battery low: 0%, 3.10 V");
+});
+
+test("a battery reading without volts still shows the percent", () => {
+  assert.equal(batteryView({ batV: null, batPct: 55, rssi: null }).text, "Battery 55%");
+});
+
+test("the finder says it is listening until the pod has answered or gone quiet", () => {
+  const view = findView({ reading: null, misses: 0, answered: false });
+  assert.equal(view.title, "Listening for the pod");
+  assert.equal(view.closeness, null);
+});
+
+test("a pod that does not answer is out of reach, and the finder says what to do", () => {
+  for (const reading of [null, { rssi: -70, closeness: 33, trend: "closer" }]) {
+    const view = findView({ reading, misses: 3, answered: Boolean(reading) });
+    assert.equal(view.title, "Out of reach");
+    assert.equal(view.closeness, null);
+    assert.match(view.detail, /Walk towards where the disc went/);
+  }
+});
+
+test("one or two missed answers do not blank the meter", () => {
+  const view = findView({ reading: { rssi: -70, closeness: 33, trend: "steady" }, misses: 2, answered: true });
+  assert.equal(view.closeness, 33);
+});
+
+test("a pod that answers without a signal reading says why there is no meter", () => {
+  const view = findView({ reading: null, misses: 0, answered: true });
+  assert.equal(view.title, "No signal reading");
+  assert.match(view.detail, /could not say how strongly it hears this phone/);
+});
+
+test("the finder leads with which way the signal is going", () => {
+  const title = (trend) => findView({ reading: { rssi: -58, closeness: 53, trend }, misses: 0, answered: true }).title;
+  assert.equal(title("closer"), "Getting closer");
+  assert.equal(title("further"), "Getting further");
+  assert.equal(title("steady"), "About the same");
+  assert.equal(title(null), "Signal found");
+});
+
+test("the finder gives closeness as a number and the raw signal beside it", () => {
+  const view = findView({ reading: { rssi: -57.6, closeness: 54, trend: "closer" }, misses: 0, answered: true });
+  assert.equal(view.closeness, 54);
+  assert.equal(view.signal, "-58 dBm");
+  assert.match(view.detail, /not a distance/);
 });

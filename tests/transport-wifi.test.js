@@ -422,3 +422,56 @@ test("disconnecting ends a peek that is still waiting", async () => {
   await waiting;
   assert.equal(pod.open, 0);
 });
+
+// Vitals: battery and signal strength (firmware 2.3) ------------------------------------------------
+test("vitals are asked beside the page and come back as numbers", async () => {
+  const pod = new FakeWifiPod();
+  const { transport } = open(pod);
+  await transport.connect();
+  const vitals = await transport.vitals();
+  const asked = pod.requests[pod.requests.length - 1];
+  assert.deepEqual([asked.method, asked.path], ["GET", "/api/vitals"]);
+  assert.deepEqual(vitals, { batV: 3.92, batPct: 71.4, rssi: -58 });
+});
+
+test("vitals can be asked while the link is down", async () => {
+  // A lost disc is out of reach: the finder has to notice by itself when the pod can be heard again.
+  const pod = new FakeWifiPod();
+  const { transport } = open(pod);
+  assert.equal(transport.connected, false);
+  assert.equal((await transport.vitals()).rssi, -58);
+});
+
+test("vitals the pod does not answer in time fail, and the link is left as it is", async () => {
+  const pod = new FakeWifiPod();
+  const { transport, seen } = open(pod);
+  await transport.connect();
+  pod.answers = false;
+  const error = await failure(within(500, transport.vitals(30)));
+  assert.match(error.message, /no answer for 0\.03 seconds/);
+  assert.equal(transport.connected, true);
+  assert.equal(seen.lost, 0);
+  assert.equal(pod.open, 0);
+});
+
+test("vitals from a pod on older firmware fail with the reason", async () => {
+  const pod = new FakeWifiPod();
+  pod.vitalsStatus = 404;
+  const { transport, seen } = open(pod);
+  await transport.connect();
+  assert.match((await failure(transport.vitals())).message, /error 404/);
+  assert.equal(seen.lost, 0);
+});
+
+test("vitals do not wait behind a command, and do not reach the page as text", async () => {
+  const pod = new FakeWifiPod();
+  const { transport, seen } = open(pod, { quietMs: 500 });
+  await transport.connect();
+  pod.commandDelayMs = 80;
+  const command = transport.write("STATUS\n");
+  const vitals = await within(60, transport.vitals());
+  assert.equal(vitals.batPct, 71.4);
+  assert.equal(pod.mostOpen, 2);
+  await command;
+  assert.doesNotMatch(seen.text, /VITALS/);
+});

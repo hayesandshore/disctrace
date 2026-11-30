@@ -693,3 +693,60 @@ test("the live rows showing the same news twice ask the pod once", async () => {
   await until(() => client.state.pod === "READY", "READY");
   assert.equal(sim.received.length, before + 1);
 });
+
+// Firmware 2.3: battery and signal strength ---------------------------------------------------------
+async function setupVitals() {
+  const sim = new SimPod({ firmware: "2.3", speed: 20 });
+  sim.jitter = () => 0;
+  const client = new PodClient({ busyAfterMs: 15, replyTimeoutMs: 400, pollMs: 10, dumpIdleMs: 300, retryMs: 5 });
+  await client.connect(sim);
+  return { sim, client };
+}
+
+test("a simulated 2.3 pod says it can report vitals, and still does live rows", async () => {
+  const { client } = await setupVitals();
+  assert.equal(client.state.firmware, "2.3.0");
+  assert.equal(client.state.info.vitals, true);
+  assert.equal(client.state.info.live, true);
+  assert.equal((await setupLive()).client.state.info.vitals, false);
+});
+
+test("the simulated pod's vitals give its battery", async () => {
+  const { sim } = await setupVitals();
+  sim.batteryPct = 64;
+  const vitals = await sim.vitals();
+  assert.equal(vitals.batPct, 64);
+  assert.ok(vitals.batV > 3.5 && vitals.batV < 4.2);
+});
+
+test("the simulated pod hears the phone less well the further away the disc is", async () => {
+  const { sim } = await setupVitals();
+  sim.distanceM = 1;
+  const near = (await sim.vitals()).rssi;
+  sim.distanceM = 10;
+  const far = (await sim.vitals()).rssi;
+  assert.equal(near - far, 20);          // ten times the distance: 20 dB less
+  assert.ok(near < -30 && far > -90);
+});
+
+test("a simulated disc too far away does not answer at all", async () => {
+  const { sim } = await setupVitals();
+  sim.distanceM = 60;
+  await assert.rejects(sim.vitals(), /no answer/);
+  sim.distanceM = 20;
+  assert.equal(typeof (await sim.vitals()).rssi, "number");
+});
+
+test("a simulated pod taken out of range does not answer vitals either", async () => {
+  const { sim, client } = await setupVitals();
+  sim.setOutOfRange(true);
+  await assert.rejects(sim.vitals(), /no answer/);
+  sim.setOutOfRange(false);
+  assert.equal(typeof (await sim.vitals()).rssi, "number");
+  await client.disconnect();           // the client is reconnecting by now: end that, or this file never finishes
+});
+
+test("a simulated pod on older firmware has no vitals", async () => {
+  const { sim } = await setupLive();
+  await assert.rejects(sim.vitals(), /cannot report/);
+});

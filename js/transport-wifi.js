@@ -5,6 +5,7 @@
 // its simulator. Not yet tested against the physical pod.
 
 import { decodePeek } from "./live.js";
+import { parseVitals } from "./find.js";
 
 const THIS_COMPUTER = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -158,6 +159,33 @@ export class WifiTransport {
       return decodePeek(await response.arrayBuffer());
     } catch (error) {
       if (request.ended === "silent") throw new Error(`no live answer for ${ms / 1000} seconds.`, { cause: error });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      this.inFlight.delete(request);
+    }
+  }
+
+  /** Asks for the pod's battery level and how strongly it hears this phone
+   *  (firmware 2.3), and resolves with { batV, batPct, rssi }. Like a peek it
+   *  has its own lane and never touches the link. Unlike a peek it can be
+   *  asked while the link is down: a lost disc is out of reach, and this is
+   *  how the finder notices that the pod can be heard again. */
+  async vitals(ms = 1500) {
+    const controller = new AbortController();
+    const request = { controller, ended: null };
+    this.inFlight.add(request);         // so that disconnect() ends it
+    const timer = setTimeout(() => {
+      request.ended = "silent";
+      controller.abort();
+    }, ms);
+    try {
+      const response = await this.fetch(new URL("api/vitals", this.base),
+        { method: "GET", cache: "no-store", signal: controller.signal });
+      if (!response.ok) throw new Error(`The pod answered the vitals request with error ${response.status}.`);
+      return parseVitals(await response.text());
+    } catch (error) {
+      if (request.ended === "silent") throw new Error(`no answer for ${ms / 1000} seconds.`, { cause: error });
       throw error;
     } finally {
       clearTimeout(timer);
