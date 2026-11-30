@@ -4,13 +4,14 @@
     python3 tests/run_tests.py firmware_1.1.2/code.py
     python3 tests/run_tests.py firmware_2.1.0/code.py
     python3 tests/run_tests.py firmware_2.2.0/code.py
+    python3 tests/run_tests.py firmware_2.3.0/code.py
 
 Tests that do not apply to the file under test are reported as "not
 applicable": features only firmware 1.1 has, when the file is a 1.0 firmware
 or the Wi-Fi firmware (which keeps the 1.0 capture); what only a Bluetooth
 link does, when the file is the Wi-Fi firmware; the Wi-Fi tests, when the
-file is a Bluetooth firmware; and the live tests, when the file is a Wi-Fi
-firmware older than 2.2.
+file is a Bluetooth firmware; the live tests, when the file is a Wi-Fi
+firmware older than 2.2; and the vitals tests, when it is older than 2.3.
 """
 import importlib
 import os
@@ -98,6 +99,28 @@ ONLY_LIVE = {
 }
 
 
+# Battery level and signal strength on request: firmware 2.3 and later.
+ONLY_VITALS = {
+    "test_hello_says_the_pod_can_report_vitals",
+    "test_vitals_give_the_battery_in_volts_and_percent",
+    "test_vitals_follow_the_battery_as_it_runs_down",
+    "test_vitals_give_how_strongly_the_pod_hears_the_phone_that_asked",
+    "test_vitals_use_the_only_phone_joined_when_its_address_is_not_known_yet",
+    "test_vitals_leave_the_signal_out_when_it_cannot_be_told_which_phone_asked",
+    "test_vitals_leave_the_signal_out_on_a_circuitpython_that_cannot_list_phones",
+    "test_power_up_says_which_battery_gauge_was_found",
+    "test_a_board_with_no_battery_gauge_says_so_and_leaves_the_battery_out",
+    "test_a_board_with_the_older_gauge_is_named_and_not_read",
+    "test_a_board_with_no_battery_gauge_still_records_a_throw",
+    "test_a_failed_gauge_read_leaves_the_battery_out_and_the_next_one_brings_it_back",
+    "test_the_gauge_is_read_at_most_every_five_seconds_however_often_the_page_asks",
+    "test_the_gauge_is_never_read_while_the_pod_is_armed_or_recording",
+    "test_sampling_stays_on_the_10_ms_grid_while_the_finder_asks_three_times_a_second",
+    "test_the_bus_is_left_unlocked_after_every_gauge_read",
+    "test_vitals_before_the_sensors_have_started_still_answer",
+}
+
+
 def main(firmware):
     tests_dir = os.path.dirname(os.path.abspath(__file__))
     os.environ["DGT1_FIRMWARE"] = os.path.abspath(firmware)    # read by test_firmware.py at import
@@ -107,6 +130,7 @@ def main(firmware):
     is_wifi = "import wifi" in source
     is_1_1 = "imu_ax_g" in source          # the twelve-column, ten-second capture
     is_live = "/api/peek" in source        # answers with the rows so far while recording
+    has_vitals = "/api/vitals" in source   # reports battery level and signal strength
     passed, skipped, failed = [], [], []
     for module_name in MODULES + ((WIFI_MODULE,) if is_wifi else ()):
         module = importlib.import_module(module_name)
@@ -115,7 +139,7 @@ def main(firmware):
             if not name.startswith("test_") or getattr(test, "__module__", None) != module_name:
                 continue
             if ((name in ONLY_IN_1_1 and not is_1_1) or (name in ONLY_BLUETOOTH and is_wifi)
-                    or (name in ONLY_LIVE and not is_live)):
+                    or (name in ONLY_LIVE and not is_live) or (name in ONLY_VITALS and not has_vitals)):
                 skipped.append(name)
                 continue
             try:
@@ -134,7 +158,7 @@ def main(firmware):
     if skipped:
         kind = "a 1.0 firmware"
         if is_wifi:
-            kind = "the Wi-Fi firmware" if is_live else "Wi-Fi firmware before 2.2"
+            kind = "the Wi-Fi firmware" if has_vitals else "Wi-Fi firmware before 2.3" if is_live else "Wi-Fi firmware before 2.2"
         summary += ", %d not applicable to %s" % (len(skipped), kind)
     print(summary)
     return 1 if failed else 0
