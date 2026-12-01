@@ -1,11 +1,12 @@
-# DGT-1 Wi-Fi firmware: 2.1.0, and 2.2.0 with live numbers
+# DGT-1 Wi-Fi firmware: 2.1.0, 2.2.0 with live numbers, 2.3.0 with battery and finder
 
 | Version | What it is | When |
 | --- | --- | --- |
 | `firmware_2.1.0/code.py` | Wi-Fi, with USB as a backup. | The one to use. |
 | `firmware_2.2.0/code.py` | 2.1.0 plus live numbers during the throw. A test. | To try live numbers. See "Live numbers" below. |
+| `firmware_2.3.0/code.py` | 2.2.0 plus the battery level and a signal meter for finding the disc. A test. | To try those. See "Battery level and Find the disc" below. |
 
-**Firmware 2.2.0 has not run on the board yet.** Both versions were tested off-device: in the simulator (90 checks for 2.1.0, 112 for 2.2.0), and with the real page driving the firmware on a computer over real network connections. The USB link was tested against stand-ins only, on both sides.
+**Firmware 2.2.0 and 2.3.0 have not run on the board yet.** All three versions were tested off-device: in the simulator (90 checks for 2.1.0, 112 for 2.2.0, 129 for 2.3.0), and with the real page driving the firmware on a computer over real network connections. The USB link was tested against stand-ins only, on both sides.
 
 ## What it does
 
@@ -56,6 +57,55 @@ Firmware 2.2.0 is 2.1.0 with one addition: the page can read the rows of a throw
 
 **If it misbehaves.** Turn the switch off: the pod then behaves as 2.1.0. To go all the way back, copy the 2.1.0 `code.py` onto CIRCUITPY; the `www` folder can stay.
 
+## Battery level and Find the disc (firmware 2.3.0, a test)
+
+Firmware 2.3.0 is 2.2.0 with one addition: the page can ask the pod for its battery level and for how strongly the pod hears the phone.
+
+**What changes on the pod.**
+
+- At power-up it looks for the battery gauge on the Feather and says on USB what it found.
+- It answers a new request, `GET /api/vitals`. Nothing else changes: the trigger, the capture, the download and live numbers are the same as 2.2.0.
+- The gauge is read only when the pod is not armed or recording, and at most every 5 seconds. A gauge that is missing or stops answering leaves the battery numbers out and never stops a recording.
+
+**What the page shows.**
+
+- **Battery** next to Disconnect: a small battery icon and a percent, for example `71%`, asked for every 30 seconds. Under 15% the percent turns bold and the icon's fill turns red. Hovering over it on a computer shows the volts. With the finder closed the page does not ask while the pod is armed or recording, and keeps showing the last reading.
+- **Find the disc** opens a signal meter: a closeness number from 0 to 100, the signal strength in dBm under it, a line saying getting closer or further, and a tick and buzz that speed up as the signal gets stronger. It asks about three times a second. **Ticks** switches the sound and buzz off.
+- The meter is a signal strength. It is not a distance and it cannot tell which way the disc is. Walk, and follow the number up.
+- If the pod stops answering, the meter says **Out of reach** and keeps asking. It starts again by itself when the phone is back on the pod's Wi-Fi.
+
+**Install.** As above, with `code.py` from `firmware_2.3.0` and the `www` folder from the same package. A healthy start now has two more lines before the ready line:
+
+       Looking for the battery gauge.
+       Battery gauge MAX17048: 3.92 V, 71 %.
+
+If the second line reads `No battery gauge at 0x36. I2C devices found: ...` instead, please send it back as it is. Two known reasons:
+
+- **No battery is plugged in.** The gauge takes its power from the battery, so on USB power alone it does not answer.
+- **The board has the older gauge chip** (LC709203F, shown as `0x0b` in that list). This firmware names it but does not read it. Say so and it can be added.
+
+**Bench test.** Please do these in order and send back the pod's USB console text from power-up, the page's diagnostics console (Copy all), and the table from step 3.
+
+1. **Battery.** Connect. The battery line should appear within a second or two. Note what it says, and whether it looks right for how charged the battery is.
+2. **Finder at the bench.** Press **Find the disc** with the phone next to the pod, then carry the phone to the other side of the room and back. The number should fall and rise and the ticks should slow down and speed up.
+3. **Walk test, outside.** Put the disc on grass, the way it lands. Open the finder and walk away in a straight line. Write down the closeness and the dBm figure at 1, 2, 5, 10, 15, 20 and 30 m, and the distance where the meter says Out of reach. Walk back and write down where it comes alive again, and whether the phone rejoined DGT-1 by itself. If there is time, repeat with the disc upside down.
+4. **A throw.** With the finder closed, arm and throw as usual, once with live numbers off and once on. **Longest gap** should be what it was on 2.2.0.
+
+**What to look for.**
+
+- Whether closeness changes steadily with distance. If the number jumps around more than it changes between 5 m and 20 m, the meter will not lead anyone to a disc, and that is the answer we need.
+- Where it goes out of reach. This is also the pod's Wi-Fi range, which has not been measured yet.
+- Closing the finder leaves one line in the diagnostics console, for example `Finder: 141 answers, 3 missed. Signal from -86 dBm to -39 dBm.`
+
+**Things to know.**
+
+- **Keep the phone's screen on.** The page stops asking when the screen sleeps. The pod's own page cannot keep the screen awake, because browsers only allow that on a secure site. Raise the phone's screen timeout for the walk test.
+- **The phone may leave DGT-1 when the signal gets weak**, for another Wi-Fi it knows or for mobile data. The meter then reads Out of reach until the phone is back on DGT-1.
+- **The signal strength needs CircuitPython's list of joined devices** (`wifi.radio.stations_ap`). If the installed CircuitPython does not have it, the battery line still works and the finder says so.
+- **Leave the finder closed while you throw.** An open finder keeps asking while the pod is armed and recording, which is extra work between samples.
+
+**If it misbehaves.** Copy the 2.2.0 or 2.1.0 `code.py` onto CIRCUITPY; the `www` folder can stay. The page hides the battery line and the Find button for a pod that does not report them.
+
 ## The address
 
 **On the board as it is set up today the address is `http://192.168.4.1:8080`.** Its `settings.toml` turns on CircuitPython's own web tool on port 80, so the page uses port 8080.
@@ -83,7 +133,7 @@ The pod takes the same commands on its USB serial port, whether or not Wi-Fi is 
 ## Things to know
 
 - **No internet while on DGT-1.** A phone may drop a network with no internet or send traffic over mobile data instead. If the page says it cannot reach the pod, check the phone is still on DGT-1, and turn mobile data off if it keeps happening.
-- **The pod is silent while it records**, for five seconds. The page shows Recording and picks up the result when the pod answers again. The exception is a throw armed with live numbers on, on firmware 2.2.0.
+- **The pod is silent while it records**, for five seconds. The page shows Recording and picks up the result when the pod answers again. The exception is a throw armed with live numbers on, on firmware 2.2.0 and later.
 - **Saved throws belong to the address.** Throws saved on the pod's page are kept in that browser for that address. They are separate from throws saved on the github.io site. Export the ones you want to move.
 - **The network is open** unless you add `DGT_WIFI_PASSWORD = "..."` (8 to 63 characters) to `settings.toml`. Anyone nearby can otherwise join and arm or download.
 - **Wi-Fi draws much more power than Bluetooth.** Expect shorter battery life.
@@ -106,7 +156,8 @@ The pod takes the same commands on its USB serial port, whether or not Wi-Fi is 
 - Nothing is pushed. A line the Bluetooth firmware sent without being asked (`READY ...`, `IDLE armed timeout`, `SENSOR_ERROR <reason>`) is the answer to the next `STATUS`, once.
 - A `DUMP` counts as downloaded only when the whole response has been handed to the connection. If the connection breaks first, the throw stays protected.
 - Any other `GET` serves a file from `www`.
-- Firmware 2.2.0 only: `INFO` and `/api/hello` end in `live=1`. `ARM LIVE` arms like `ARM` and has the pod answer requests while that capture records; `STATUS` then answers `RECORDING`. `GET /api/peek?from=N` answers with bytes, little-endian: a 16-byte header (format 1 as a byte; state as a byte, 0 IDLE, 1 ARMED, 2 RECORDING, 3 READY, 4 SENSOR_ERROR; capture number as 16 bits, up by one at each arm; first row sent, rows held and trigger time in microseconds since arming, 32 bits each), then at most 64 rows of 28 bytes (time in microseconds since arming as 32 bits, then acceleration in g and gyro in rad/s as six 32-bit floats). Rows are numbered from the trigger on, so none are sent while armed.
+- Firmware 2.2.0 and later: `INFO` and `/api/hello` end in `live=1`. `ARM LIVE` arms like `ARM` and has the pod answer requests while that capture records; `STATUS` then answers `RECORDING`. `GET /api/peek?from=N` answers with bytes, little-endian: a 16-byte header (format 1 as a byte; state as a byte, 0 IDLE, 1 ARMED, 2 RECORDING, 3 READY, 4 SENSOR_ERROR; capture number as 16 bits, up by one at each arm; first row sent, rows held and trigger time in microseconds since arming, 32 bits each), then at most 64 rows of 28 bytes (time in microseconds since arming as 32 bits, then acceleration in g and gyro in rad/s as six 32-bit floats). Rows are numbered from the trigger on, so none are sent while armed.
+- Firmware 2.3.0: `INFO` and `/api/hello` end in `live=1 vitals=1`. `GET /api/vitals` answers one line of text, `VITALS bat_v=3.92 bat_pct=71.4 rssi=-58`: battery volts, battery percent, and how strongly the pod hears the device that asked, in dBm. A number the pod does not have is left out, so a pod with no gauge answers `VITALS rssi=-58`. While the pod is armed or recording the battery numbers are the last ones read. Not available over USB.
 - On USB the commands are lines of text on the console serial port (115200 baud, any line ending), and the replies are lines on the same port. The pod's own console messages share that port; the page ignores lines it does not know.
 
 ## Tests and tools
@@ -115,10 +166,11 @@ From the `firmware` folder, with Python 3 and nothing else installed:
 
     python3 tests/run_tests.py firmware_2.1.0/code.py
     python3 tests/run_tests.py firmware_2.2.0/code.py
+    python3 tests/run_tests.py firmware_2.3.0/code.py
 
 To build the package (`code.py`, the page files and this note) from the repository:
 
-    python3 package_wifi.py           the newest Wi-Fi firmware, 2.2.0
+    python3 package_wifi.py           the newest Wi-Fi firmware, 2.3.0
     python3 package_wifi.py 2.1.0     firmware 2.1.0 with the current page
 
 To try the page against the firmware without the board, run the firmware on your computer and open <http://localhost:8080/?link=wifi>. The sensors are simulated: the disc is "thrown" three seconds after each Arm.
@@ -128,3 +180,9 @@ To try the page against the firmware without the board, run the firmware on your
 To have it play a saved capture through the sensors instead, so the page sees a real throw as it happens:
 
     python3 tests/local_pod.py --throw ../tests/fixtures/field-2026-11-27/throw-5.csv
+
+To try **Find the disc**, have the stand-in radio report a signal that rises and falls, as on a walk to the disc and away again (forty seconds there and back):
+
+    python3 tests/local_pod.py --walk
+
+`--battery 12` sets the battery percent the stand-in gauge reports, `--gauge lc709203f` or `--gauge none` shows what a board without the MAX17048 prints, and `--rssi -70` sets a steady signal strength.

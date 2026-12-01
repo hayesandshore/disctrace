@@ -14,8 +14,10 @@ import { analyseFlight, tuneDragConstant, DEFAULT_DRAG_CONSTANT } from "./flight
 import { lineChart, chartGroup } from "./chart.js";
 import {
   podView, flightStats, measuredNote, tuningNote, historyLine, triggerNote, liveStats, liveSummary, liveCharts,
+  batteryView, findView, findSummary,
 } from "./view.js";
 import { LiveFeed, noteTiming } from "./live.js";
+import { SignalTrack, VitalsFeed, tickEveryMs, vitalsWanted } from "./find.js";
 import { ConsoleLog, SITE_VERSION, describeTrace, environmentLines, hintFor, stateChanges } from "./diagnostics.js";
 
 const params = new URLSearchParams(location.search);
@@ -39,6 +41,8 @@ const USB = !WIFI && SerialTransport.supported && window.isSecureContext;
 const RADIUS_KEY = "disctrace.radiusMm.v2";
 const HANDEDNESS_KEY = "disctrace.handedness";
 const LIVE_KEY = "disctrace.live";
+const BATTERY_EVERY_MS = 30000;  // how often the pod is asked for its battery level
+const FIND_EVERY_MS = 300;       // and how often for its signal strength, while the finder is open
 const LIVE_CHART_HEIGHT = 132;   // pixels: two of them fit under the live numbers on a phone
 
 const client = new PodClient();
@@ -52,7 +56,7 @@ const ui = {
   failure: null,          // why the last download failed
   message: null,          // why the last command failed
   busy: false,
-  simFirmware: "2.2",
+  simFirmware: "2.3",
   radiusMm: loadRadius(),
   handedness: loadHandedness(),
   live: loadLive(),       // the switch: read the rows while the pod records (firmware 2.2)
@@ -60,6 +64,12 @@ const ui = {
   liveTiming: { typeAfterS: null, speedAfterS: null },
   liveWatched: false,     // the live rows showed this capture being recorded
   liveInView: false,      // the live card has been brought onto the screen for this throw
+  vitalsOk: false,        // this pod reports battery and signal strength (firmware 2.3), until the user disconnects
+  vitals: null,           // its last reading: { batV, batPct, rssi }
+  finding: false,         // the finder is open
+  findAnswered: false,    // the pod has answered since the finder was opened
+  findSound: true,        // the finder ticks and buzzes
+  findStats: null,        // what the open finder has seen: { answers, misses, weakest, strongest }
 };
 window.disctrace = { client, store, ui };   // handle for debugging from the console
 
@@ -450,6 +460,162 @@ function saveLiveThrow() {
   downloadAndSave();
 }
 
+// Battery level and the finder (firmware 2.3) -----------------------------------------
+// One request gives both: the pod's battery, and how strongly it hears this
+// phone. It is asked now and then for the battery, and about three times a
+// second while the finder is open.
+const track = new SignalTrack();
+const findParts = {};          // the finder's elements, built when it opens
+let tickTimer = null;
+let audio = null;
+
+const vitalsFeed = new VitalsFeed({
+  read: () => ui.transport.vitals(),
+  interval: () => (ui.finding ? FIND_EVERY_MS : BATTERY_EVERY_MS),
+  onReading: (reading) => {
+    ui.vitals = reading;
+    renderBattery();
+    if (!ui.finding) return;
+    ui.findAnswered = true;
+    ui.findStats.answers += 1;
+    if (reading.rssi !== null) {
+      track.add(reading.rssi, Date.now());
+      ui.findStats.weakest = Math.min(ui.findStats.weakest ?? reading.rssi, reading.rssi);
+      ui.findStats.strongest = Math.max(ui.findStats.strongest ?? reading.rssi, reading.rssi);
+    }
+    renderFind();
+  },
+  onMiss: () => {
+    if (!ui.finding) return;
+    ui.findStats.misses += 1;
+    renderFind();
+  },
+});
+
+/** Starts or stops asking for vitals. It carries on while the link is down
+ *  and coming back, which is when a disc is lost, and ends when the user
+ *  disconnects. With the finder closed it also rests while the pod is armed
+ *  or recording; the battery line keeps its last reading. */
+function syncVitals() {
+  const { state } = client;
+  if (state.link === "connected") {
+    ui.vitalsOk = Boolean(state.info?.vitals) && typeof ui.transport?.vitals === "function";
+  } else if (state.link === "disconnected") {
+    ui.vitalsOk = false;
+  }
+  if (!ui.vitalsOk) {
+    ui.vitals = null;
+    if (ui.finding) closeFind();
+  }
+  runVitalsFeed();
+  $("#find-open").hidden = !ui.vitalsOk || ui.finding;
+  renderBattery();
+}
+
+function runVitalsFeed() {
+  const wanted = vitalsWanted({ ok: ui.vitalsOk, finding: ui.finding, pod: client.state.pod });
+  if (wanted && !vitalsFeed.running) {
+    vitalsFeed.start();
+  } else if (!wanted && vitalsFeed.running) {
+    vitalsFeed.stop();
+  }
+}
+
+function renderBattery() {
+  const view = ui.vitalsOk ? batteryView(ui.vitals) : null;
+  const line = $("#battery");
+  line.hidden = !view;
+  line.classList.toggle("low", Boolean(view?.low));
+  if (!view) return;
+  $("#battery-fill").style.width = `${view.percent}%`;
+  $("#battery-text").textContent = view.text;
+  line.setAttribute("aria-label", view.label);
+  line.title = view.detail;
+}
+
+function findNow() {
+  return findView({ reading: track.reading, misses: vitalsFeed.misses, answered: ui.findAnswered });
+}
+
+function renderFind() {
+  const view = findNow();
+  findParts.title.textContent = view.title;
+  findParts.number.textContent = view.closeness === null ? "–" : String(view.closeness);
+  findParts.fill.style.width = `${view.closeness ?? 0}%`;
+  findParts.bar.setAttribute("aria-valuenow", String(view.closeness ?? 0));
+  findParts.signal.textContent = view.signal;
+  findParts.detail.textContent = view.detail;
+}
+
+/** One tick of the finder: a short beep and a buzz, sooner again the closer the disc. */
+function tickFind() {
+  const { closeness } = findNow();
+  if (closeness !== null && ui.findSound) {
+    try {
+      audio ??= new (window.AudioContext ?? window.webkitAudioContext)();
+      const tone = audio.createOscillator();
+      const level = audio.createGain();
+      tone.frequency.value = 880;
+      level.gain.value = 0.15;
+      tone.connect(level).connect(audio.destination);
+      tone.start();
+      tone.stop(audio.currentTime + 0.04);
+    } catch { /* no sound on this browser: the meter still works */ }
+    navigator.vibrate?.(15);
+  }
+  tickTimer = setTimeout(tickFind, tickEveryMs(closeness ?? 0));
+}
+
+function openFind() {
+  ui.finding = true;
+  ui.findAnswered = false;
+  ui.findStats = { answers: 0, misses: 0, weakest: null, strongest: null };
+  track.reset();
+  findParts.title = el("h2", { class: "find-title" });
+  findParts.number = el("span");
+  findParts.fill = el("div", { class: "find-fill" });
+  findParts.bar = el("div", {
+    class: "find-bar", role: "meter", "aria-label": "Closeness", "aria-valuemin": "0", "aria-valuemax": "100",
+  }, findParts.fill);
+  findParts.signal = el("p", { class: "find-signal" });
+  findParts.detail = el("p", { class: "note find-detail" });
+  const sound = el("button", {
+    type: "button", class: "quiet", id: "find-sound", "aria-pressed": String(ui.findSound),
+    text: ui.findSound ? "Ticks: on" : "Ticks: off",
+    onclick: () => {
+      ui.findSound = !ui.findSound;
+      sound.textContent = ui.findSound ? "Ticks: on" : "Ticks: off";
+      sound.setAttribute("aria-pressed", String(ui.findSound));
+    },
+  });
+  const box = $("#find");
+  box.replaceChildren(
+    findParts.title,
+    el("p", { class: "find-number" }, findParts.number, el("small", { text: "closeness, 0 to 100" })),
+    findParts.bar, findParts.signal, findParts.detail,
+    el("div", { class: "pod-actions" }, sound,
+      el("button", { type: "button", class: "quiet", id: "find-close", text: "Close", onclick: closeFind })));
+  box.hidden = false;
+  $("#find-open").hidden = true;
+  renderFind();
+  box.scrollIntoView({ block: "nearest" });
+  runVitalsFeed();               // it rests while the pod is armed; an open finder wakes it
+  vitalsFeed.poke();             // ask now, not when the battery's half minute is up
+  tickTimer = setTimeout(tickFind, 300);
+}
+
+function closeFind() {
+  ui.finding = false;
+  say("note", findSummary(ui.findStats));
+  clearTimeout(tickTimer);
+  tickTimer = null;
+  const box = $("#find");
+  box.hidden = true;
+  box.replaceChildren();
+  $("#find-open").hidden = !ui.vitalsOk;
+  runVitalsFeed();
+}
+
 function setLive(value) {
   ui.live = value;
   saveLive(value);
@@ -538,7 +704,7 @@ const ACTIONS = {
   "connect-wifi": () => connect(newWifi()),
   "connect-usb": () => connect(newUsb()),
   "connect-sim": () => connect(new SimPod({
-    firmware: ui.simFirmware, speed: ui.simFirmware === "2.2" ? SIM_LIVE_SPEED : SIM_SPEED,
+    firmware: ui.simFirmware, speed: ui.simFirmware.startsWith("2.") ? SIM_LIVE_SPEED : SIM_SPEED,
   })),
   arm: () => arm(false),
   cancel: () => run(() => client.cancel()),
@@ -641,7 +807,7 @@ let toolsKey = "";
 function renderTools() {
   const { state } = client;
   const sim = ui.transport?.kind === "sim";
-  const key = [state.link, state.firmware, state.bench, state.pod, sim, ui.simFirmware, Boolean(state.info?.live)].join("|");
+  const key = [state.link, state.firmware, state.bench, state.pod, sim, ui.simFirmware, Boolean(state.info?.live), Boolean(state.info?.vitals)].join("|");
   if (key === toolsKey) return;
   toolsKey = key;
   const body = $("#tools-body");
@@ -651,6 +817,7 @@ function renderTools() {
     const info = state.info
       ? `Firmware ${state.info.fw}: ${state.info.cols} columns, ${state.info.windowS} second recording, `
         + `${state.info.targetHz} samples per second.${state.info.live ? " It can send live numbers during a throw." : ""}`
+        + (state.info.vitals ? " It reports its battery and signal strength." : "")
       : state.firmware === "1.0"
         ? "Firmware 1.0 (it does not answer INFO): nine columns, five second recording."
         : "Checking the firmware.";
@@ -671,6 +838,19 @@ function renderTools() {
         onclick: () => ui.transport.setOutOfRange(true),
       })));
     }
+    if (sim && ui.transport.hasVitals) {
+      // For trying the finder: how far this device is from the simulated disc.
+      const shown = el("span", { text: `${ui.transport.distanceM} m` });
+      parts.push(el("div", { class: "tool-row" },
+        el("label", { for: "sim-distance", class: "note", text: "Simulated distance to the disc" }),
+        el("input", {
+          type: "range", id: "sim-distance", min: "1", max: "60", step: "1", value: String(ui.transport.distanceM),
+          oninput: (event) => {
+            ui.transport.distanceM = Number(event.target.value);
+            shown.textContent = `${ui.transport.distanceM} m`;
+          },
+        }), shown));
+    }
   } else {
     parts.push(el("p", { class: "note", text: "Connect to a pod to see its firmware and run tests." }));
   }
@@ -678,7 +858,7 @@ function renderTools() {
   const select = el("select", { id: "sim-firmware", onchange: (event) => {
     ui.simFirmware = event.target.value;
   } },
-  el("option", { value: "2.2", text: "2.2, Wi-Fi with live numbers" }),
+  el("option", { value: "2.3", text: "2.3, Wi-Fi: live, battery, finder" }),
   el("option", { value: "1.1", text: "1.1" }),
   el("option", { value: "1.0-drive", text: "1.0, Drive copy" }),
   el("option", { value: "1.0", text: "1.0, handoff ZIP copy" }));
@@ -1045,6 +1225,7 @@ client.on("change", () => {
   for (const change of stateChanges(lastState, client.state)) say("state", change);
   lastState = { ...client.state };
   syncLive();
+  syncVitals();
   renderConsoleStatus();
   renderPod();
   renderTools();
@@ -1054,6 +1235,7 @@ client.on("log", appendLog);
 client.on("log", ({ dir, text }) => say({ tx: "send", rx: "recv", info: "note" }[dir], text));
 
 $("#link-disconnect").addEventListener("click", () => client.disconnect());
+$("#find-open").addEventListener("click", openFind);
 $("#log-copy").addEventListener("click", async (event) => {
   const text = [...$("#log").children].map((item) => item.textContent).join("\n");
   try {

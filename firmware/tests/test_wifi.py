@@ -465,7 +465,7 @@ def as_download(row, trigger_us):
 
 
 def test_hello_says_the_pod_can_send_live_rows():
-    assert run(1.0, http=[get("/api/hello")]).response("/api/hello")["body"].endswith(b" live=1\r\n")
+    assert b" live=1" in run(1.0, http=[get("/api/hello")]).response("/api/hello")["body"]
 
 
 def test_arm_live_arms_like_arm():
@@ -611,3 +611,126 @@ def test_wifi_fault_during_a_live_recording_keeps_the_throw():
 def test_peek_sent_as_a_post_is_refused():
     world = run(1.0, http=[(0.5, "POST", "/api/peek?from=0", b"")])
     assert world.response("/api/peek?from=0")["status"] == 405
+
+
+# Vitals: battery level and how strongly the pod hears the phone (firmware 2.3) ----------------------
+def vitals(at):
+    return get("/api/vitals", at)
+
+
+def vital_signs(world, which=-1):
+    """What the page got for a vitals request: its numbers as text, and when."""
+    reply = world.response("/api/vitals", which)
+    assert reply["status"] == 200 and reply["complete"], reply
+    assert reply["headers"]["Content-Type"].startswith("text/plain")
+    words = reply["body"].decode().split()
+    assert words[0] == "VITALS", words
+    return dict(word.split("=") for word in words[1:])
+
+
+def gauge_reads_between(world, start, end):
+    return [register for t, register in world.gauge_reads if start <= t < end]
+
+
+def test_hello_says_the_pod_can_report_vitals():
+    assert run(1.0, http=[get("/api/hello")]).response("/api/hello")["body"].endswith(b" live=1 vitals=1\r\n")
+
+
+def test_vitals_give_the_battery_in_volts_and_percent():
+    signs = vital_signs(run(1.0, http=[vitals(0.5)], battery=(3.92, 71.4)))
+    assert signs["bat_v"] == "3.92" and signs["bat_pct"] == "71.4"
+
+
+def test_vitals_follow_the_battery_as_it_runs_down():
+    world = run(14.0, http=[vitals(1.0), vitals(12.0)], battery=lambda t: (3.92, 71.4) if t < 6 else (3.61, 22.0))
+    assert vital_signs(world, 0)["bat_pct"] == "71.4"
+    assert vital_signs(world, 1) == {"bat_v": "3.61", "bat_pct": "22.0", "rssi": "-58"}
+
+
+def test_vitals_give_how_strongly_the_pod_hears_the_phone_that_asked():
+    # Requests in these tests come from 192.168.4.2.
+    signs = vital_signs(run(1.0, http=[vitals(0.5)], stations=(("192.168.4.3", -71), ("192.168.4.2", -58))))
+    assert signs["rssi"] == "-58"
+
+
+def test_vitals_use_the_only_phone_joined_when_its_address_is_not_known_yet():
+    assert vital_signs(run(1.0, http=[vitals(0.5)], stations=((None, -64),)))["rssi"] == "-64"
+
+
+def test_vitals_leave_the_signal_out_when_it_cannot_be_told_which_phone_asked():
+    signs = vital_signs(run(1.0, http=[vitals(0.5)], stations=(("192.168.4.3", -71), ("192.168.4.4", -50))))
+    assert "rssi" not in signs and signs["bat_pct"] == "71.4"
+    assert "rssi" not in vital_signs(run(1.0, http=[vitals(0.5)], stations=()))
+
+
+def test_vitals_leave_the_signal_out_on_a_circuitpython_that_cannot_list_phones():
+    signs = vital_signs(run(1.0, http=[vitals(0.5)], station_list=False))
+    assert "rssi" not in signs and signs["bat_v"] == "3.92"
+
+
+def test_power_up_says_which_battery_gauge_was_found():
+    assert "Battery gauge MAX17048: 3.92 V, 71 %." in run(1.0).console
+
+
+def test_a_board_with_no_battery_gauge_says_so_and_leaves_the_battery_out():
+    world = run(1.0, http=[vitals(0.5)], gauge=None)
+    assert vital_signs(world) == {"rssi": "-58"}
+    assert "No battery gauge at 0x36. I2C devices found: 0x53 0x6a." in world.console
+
+
+def test_a_board_with_the_older_gauge_is_named_and_not_read():
+    world = run(1.0, http=[vitals(0.5)], gauge="lc709203f")
+    assert "bat_v" not in vital_signs(world)
+    assert "I2C devices found: 0x0b 0x53 0x6a." in world.console
+    assert "0x0b is the older LC709203F gauge, which this firmware does not read." in world.console
+    assert world.gauge_reads == []
+
+
+def test_a_board_with_no_battery_gauge_still_records_a_throw():
+    world = hand_spin([(12.0, b"STATUS\n")], gauge=None, http=[vitals(0.5), vitals(8.0)])
+    assert 529 <= int(ready_fields(world)["samples"]) <= 532 and world.reloads == 0
+
+
+def test_a_failed_gauge_read_leaves_the_battery_out_and_the_next_one_brings_it_back():
+    world = run(20.0, http=[vitals(1.0), vitals(8.0), vitals(16.0)], gauge_error=lambda t: 6.0 <= t < 10.0)
+    assert vital_signs(world, 0)["bat_pct"] == "71.4"
+    assert "bat_pct" not in vital_signs(world, 1) and "bat_v" not in vital_signs(world, 1)
+    assert vital_signs(world, 2)["bat_pct"] == "71.4"
+    assert world.console.count("Battery gauge did not answer") == 1         # said once, not on every request
+    assert world.reloads == 0 and not world.bus_locked
+
+
+def test_the_gauge_is_read_at_most_every_five_seconds_however_often_the_page_asks():
+    # The finder asks three times a second.
+    world = run(12.0, http=[vitals(1.0 + n / 3) for n in range(30)])
+    reads = gauge_reads_between(world, 0.9, 12.0)
+    assert 2 <= len(reads) // 2 <= 3 and len(reads) % 2 == 0                # volts and percent, two or three times in ten seconds
+    assert all(vital_signs(world, n)["bat_pct"] == "71.4" for n in range(30))
+
+
+def test_the_gauge_is_never_read_while_the_pod_is_armed_or_recording():
+    # Armed at 1.0 s, triggered at 2.0 s, recording until 7.0 s. The page keeps asking throughout.
+    asks = [vitals(0.5)] + [vitals(1.2 + 0.5 * n) for n in range(12)] + [vitals(13.0)]
+    world = live_spin([(15.0, b"STATUS\n")], http=asks, battery=lambda t: (3.92, 71.4) if t < 1 else (3.80, 55.0))
+    assert gauge_reads_between(world, 1.0, 7.0) == []
+    assert vital_signs(world, 5)["bat_pct"] == "71.4"                       # mid-recording: the reading from before the arm
+    assert vital_signs(world, -1)["bat_pct"] == "55.0"                      # read afresh once the recording is over
+    assert 529 <= int(ready_fields(world)["samples"]) <= 532
+
+
+def test_sampling_stays_on_the_10_ms_grid_while_the_finder_asks_three_times_a_second():
+    asks = [vitals(0.8 + n / 3) for n in range(24)]
+    world = live_spin([(12.0, b"STATUS\n")], http=asks)
+    assert float(ready_fields(world)["max_gap_ms"]) <= 12.0
+    assert 529 <= int(ready_fields(world)["samples"]) <= 532
+
+
+def test_the_bus_is_left_unlocked_after_every_gauge_read():
+    world = run(14.0, http=[vitals(1.0), vitals(7.0), vitals(13.0)], gauge_error=lambda t: 6.0 <= t < 8.0)
+    assert world.gauge_reads and not world.bus_locked
+
+
+def test_vitals_before_the_sensors_have_started_still_answer():
+    # No I2C bus yet, so no gauge: the phone's signal is still worth having.
+    world = run(3.0, http=[vitals(1.0)], sensor_start_fail=lambda t: {"bus"})
+    assert vital_signs(world) == {"rssi": "-58"}

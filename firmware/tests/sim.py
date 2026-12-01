@@ -49,7 +49,9 @@ class World:
                  http=(), files=None, settings=None, station_ip=None, ap_fail=None,
                  accept_error=None, recv_chunk=None, send_chunk=1000, spare=(),
                  response_cut=None, net_cost_ns=50_000,
-                 usb=(), usb_console=True, usb_stall=None, usb_error=None):
+                 usb=(), usb_console=True, usb_stall=None, usb_error=None,
+                 gauge="max17048", battery=(3.92, 71.4), gauge_error=None,
+                 stations=(("192.168.4.2", -58),), station_list=True):
         self.now = 0
         self.end_ns = int(end_s * 1e9)
         self.pending = sorted(commands)                 # [(seconds, bytes)] from the phone
@@ -102,6 +104,17 @@ class World:
         self.send_chunk = send_chunk                    # most bytes one send takes, so partial sends happen
         self.response_cut = response_cut                # the phone vanishes after receiving this many bytes of a response
         self.net_cost_ns = net_cost_ns
+        # The battery gauge on the Feather, on the same I2C bus as the sensors:
+        # "max17048" (address 0x36), "lc709203f" (the older chip, 0x0B) or None.
+        self.gauge = gauge
+        self.battery = battery                          # (volts, percent), or a function of seconds giving them
+        self.gauge_error = gauge_error or never         # a read of the gauge fails
+        self.gauge_reads = []                           # [(seconds, register)]
+        self.bus_locked = False
+        self.bus_scans = 0
+        # Phones joined to the pod's network, as the radio lists them: (address or None, rssi).
+        self.stations = stations
+        self.station_list = station_list                # False: a CircuitPython too old to list them
         self.backlog = []                               # connections the firmware has not accepted yet
         self.exchanges = []                             # every finished connection, as a dict
         self.ap = None                                  # the access point the firmware started
@@ -334,9 +347,49 @@ def _stand_ins(world):
 
     board = types.ModuleType("board")
 
+    class Bus:
+        """The I2C bus, as far as the firmware uses it directly: the battery
+        gauge. The sensors' drivers are stood in for whole, below."""
+
+        def try_lock(self):
+            if world.bus_locked:
+                return False
+            world.bus_locked = True
+            return True
+
+        def unlock(self):
+            assert world.bus_locked, "unlock without the lock"
+            world.bus_locked = False
+
+        def scan(self):
+            assert world.bus_locked, "scan without the lock raises on the board"
+            world.bus_scans += 1
+            world.advance(2_000_000)
+            found = [0x53, 0x6A]                        # ADXL375, LSM6DS3TR-C
+            if world.gauge == "max17048":
+                found.append(0x36)
+            if world.gauge == "lc709203f":
+                found.append(0x0B)
+            return sorted(found)
+
+        def writeto_then_readfrom(self, address, out, into):
+            assert world.bus_locked, "a transfer without the lock raises on the board"
+            world.advance(400_000)
+            if address != 0x36 or world.gauge != "max17048":
+                raise OSError(19, "No such device")
+            register = bytes(out)[0]
+            world.gauge_reads.append((world.t, register))
+            if world.gauge_error(world.t):
+                raise OSError(5, "Input/output error")
+            volts, percent = world.battery(world.t) if callable(world.battery) else world.battery
+            value = {0x02: round(volts / 78.125e-6), 0x04: round(percent * 256)}[register]
+            into[0], into[1] = (value >> 8) & 0xFF, value & 0xFF      # most significant byte first
+
+    bus = Bus()
+
     def stemma_i2c():
         world.start("bus")
-        return object()
+        return bus
 
     board.STEMMA_I2C = stemma_i2c
 
@@ -519,6 +572,17 @@ def _stand_ins(world):
         @property
         def ipv4_address(self):
             return Address(world.station_ip) if world.station_ip else None
+
+    class Station:
+        def __init__(self, address, rssi):
+            self.mac_address = b"\xa0\xb1\xc2\xd3\xe4\xf5"
+            self.rssi = rssi
+            self.ipv4_address = Address(address) if address else None
+
+    if world.station_list:
+        # Phones joined to the pod's own network. None before the network is up.
+        Radio.stations_ap = property(
+            lambda self: [Station(*item) for item in world.stations] if self._ap else None)
 
     wifi.radio = Radio()
 

@@ -108,9 +108,10 @@ export class SimPod {
   /** firmware: "1.1"; "1.0" for the firmware in the handoff ZIP (nine columns,
    *  five-second window, no INFO/BENCH, no pushed lines, no unsaved warning);
    *  "1.0-drive" for the Drive copy of 1.0, which adds the pushed lines and
-   *  the unsaved warning; or "2.2" for the Wi-Fi firmware with live rows (the
+   *  the unsaved warning; "2.2" for the Wi-Fi firmware with live rows (the
    *  1.0 capture, INFO and BENCH, the unsaved warning, nothing pushed: a
-   *  waiting line is the answer to the next STATUS; ARM LIVE and peek()).
+   *  waiting line is the answer to the next STATUS; ARM LIVE and peek());
+   *  or "2.3" for the same with vitals(): battery and signal strength.
    *  speed: how many times faster than real time it runs. */
   constructor({ firmware = "1.1", speed = 1, trueRadiusMm = 31 } = {}) {
     this.kind = "sim";
@@ -139,6 +140,9 @@ export class SimPod {
     this.startedAt = 0;        // when its trigger was, on this computer's clock
     this.parsed = null;        // the same rows as numbers, once a peek has asked for them
     this.finished = Promise.resolve();   // settles when the recording under way ends
+    this.batteryPct = 86;      // what its battery gauge reads
+    this.distanceM = 3;        // how far the phone is from the disc, for the finder
+    this.jitter = () => 4 * (Math.random() - 0.5);   // dB of scatter on each signal reading
     this.faultNextDump = null; // test hooks: "drop-row", "drop-link", "stall"
     this.mute = false;         // test hook: the pod receives but never answers
     this.connectDelayMs = 0;   // test hook: how long a connection attempt takes
@@ -150,7 +154,12 @@ export class SimPod {
 
   /** The Wi-Fi firmware with live rows. */
   get wifi() {
-    return this.firmware === "2.2";
+    return this.firmware === "2.2" || this.firmware === "2.3";
+  }
+
+  /** Reports its battery level and how strongly it hears the phone. */
+  get hasVitals() {
+    return this.firmware === "2.3";
   }
 
   /** Sends lines without being asked, as Bluetooth firmware after the handoff ZIP does. */
@@ -293,6 +302,17 @@ export class SimPod {
     return { state: this.state, capture: this.arms, first, total: held.length, rows: held.slice(first, first + 64) };
   }
 
+  /** Battery level and signal strength, as firmware 2.3 answers GET
+   *  /api/vitals. The signal falls by 20 dB for every ten times the distance,
+   *  as in open air, with a little scatter. Past 45 m, or out of range, the
+   *  pod cannot be heard and the request gets no answer. */
+  async vitals() {
+    if (!this.hasVitals) throw new Error("This pod's firmware cannot report vitals.");
+    if (this.outOfRange || this.distanceM > 45) throw new Error("no answer for 1.5 seconds.");
+    const rssi = Math.round(-38 - 20 * Math.log10(Math.max(this.distanceM, 0.3)) + this.jitter());
+    return { batV: Math.round((3.5 + 0.007 * this.batteryPct) * 100) / 100, batPct: this.batteryPct, rssi };
+  }
+
   refusal() {
     const commands = this.answersInfo ? "ARM STATUS DUMP CANCEL INFO BENCH" : "ARM STATUS DUMP CANCEL";
     return `State ${this.state}. Commands: ${commands}`;
@@ -332,7 +352,7 @@ export class SimPod {
       await this.dump();
     } else if (command === "INFO" && this.answersInfo) {
       this.emit(this.wifi
-        ? "DGT-1 fw=2.2.0 target_hz=100 window_s=5 pre=30 cols=9 live=1"
+        ? `DGT-1 fw=${this.firmware}.0 target_hz=100 window_s=5 pre=30 cols=9 live=1${this.hasVitals ? " vitals=1" : ""}`
         : "DGT-1 fw=1.1 target_hz=100 window_s=10 pre=30 cols=12");
     } else if (command === "BENCH" && this.answersInfo && this.state !== "ARMED" && this.state !== "RECORDING") {
       await this.sleep(1000);

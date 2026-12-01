@@ -1,6 +1,6 @@
 // A stand-in for a DGT-1 on Wi-Fi, for testing transport-wifi.js in Node. Its
 // fetch() answers /api/hello and /api/cmd the way firmware 2.0.0 does, and
-// /api/peek the way firmware 2.2.0 does, with
+// /api/peek the way firmware 2.2.0 does and /api/vitals the way 2.3.0 does, with
 // real Response objects, and can fail the ways a pod on Wi-Fi can. Errors use
 // the names and messages Chrome uses, because the page shows them.
 
@@ -16,6 +16,8 @@ export class FakeWifiPod {
     this.peekStatus = 200;      // 404 is what a pod older than firmware 2.2 answers
     this.peekBytes = new Uint8Array([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);   // idle, no rows
     this.commandDelayMs = null; // how long a command takes, when that differs from delayMs
+    this.vitalsStatus = 200;    // 404 is what a pod older than firmware 2.3 answers
+    this.vitalsText = "VITALS bat_v=3.92 bat_pct=71.4 rssi=-58\r\n";
     this.delayMs = 0;           // how long the pod takes to answer, as when it is recording
     this.pieceBytes = null;     // send each reply in pieces of this many bytes
     this.stallAfter = null;     // the reply stops after this many pieces and never ends
@@ -51,9 +53,10 @@ export class FakeWifiPod {
       if (!this.answers) return undefined;
       const command = method === "POST" && url.pathname.endsWith("/api/cmd");
       const peek = method === "GET" && url.pathname.endsWith("/api/peek");
+      const vitals = method === "GET" && url.pathname.endsWith("/api/vitals");
       return setTimeout(() => {
         if (closed) return;
-        let text = this.hello;
+        let text = vitals ? this.vitalsText : this.hello;
         if (command) {
           const lines = String(body).split("\n").map((line) => line.trim().toUpperCase()).filter(Boolean);
           this.commands.push(...lines);
@@ -87,7 +90,7 @@ export class FakeWifiPod {
             return undefined;
           },
         }, { highWaterMark: 0 });
-        resolve(new Response(stream, { status: command ? this.commandStatus : peek ? this.peekStatus : this.helloStatus }));
+        resolve(new Response(stream, { status: command ? this.commandStatus : peek ? this.peekStatus : vitals ? this.vitalsStatus : this.helloStatus }));
       }, command && this.commandDelayMs !== null ? this.commandDelayMs : this.delayMs);
     });
   }

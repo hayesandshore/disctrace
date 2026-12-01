@@ -79,7 +79,8 @@ ul, ol { padding: 0; list-style: none; }
   margin: 0 auto;
   padding: 20px;
 }
-.rail { display: grid; gap: 20px; }
+/* One column that never grows past the screen, whatever a card holds. */
+.rail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 .rail > section, .throw {
   background: var(--surface);
   border: 1px solid var(--hairline);
@@ -134,6 +135,24 @@ ul, ol { padding: 0; list-style: none; }
 .live-switch { display: flex; gap: 8px; align-items: center; margin-top: 14px; font-size: 14px; color: var(--ink-2); }
 .live-switch input { width: 18px; height: 18px; margin: 0; }
 
+/* Battery level and the finder (firmware 2.3). */
+.battery { display: inline-flex; align-items: center; gap: 8px; margin-left: 12px; vertical-align: middle; font-variant-numeric: tabular-nums; }
+.battery[hidden] { display: none; }
+.battery-icon { position: relative; box-sizing: border-box; width: 22px; height: 11px; padding: 1px; border: 1.5px solid currentColor; border-radius: 3px; }
+.battery-icon::after { content: ""; position: absolute; top: 2px; right: -4px; width: 2px; height: 4px; border-radius: 0 1px 1px 0; background: currentColor; }
+#battery-fill { display: block; height: 100%; min-width: 2px; border-radius: 1px; background: currentColor; }
+.battery.low { color: var(--ink); font-weight: 650; }
+.battery.low #battery-fill { background: var(--critical); }
+.find[hidden] { display: none; }
+.find-title { font-size: 20px; line-height: 1.2; font-weight: 650; letter-spacing: -0.01em; }
+.find-number { margin-top: 8px; font-size: 56px; line-height: 1; font-weight: 650; font-variant-numeric: tabular-nums; }
+.find-number small { margin-left: 8px; font-size: 14px; font-weight: 400; color: var(--ink-2); }
+.find-bar { margin-top: 12px; height: 14px; border-radius: 7px; background: var(--line, rgba(127, 127, 127, 0.25)); overflow: hidden; }
+.find-fill { height: 100%; width: 0; border-radius: 7px; background: var(--series-1); transition: width 0.25s linear; }
+.find-signal { margin-top: 8px; font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; min-height: 1.3em; }
+.find-detail { margin-top: 8px; }
+@media (prefers-reduced-motion: reduce) { .find-fill { transition: none; } }
+
 /* Live numbers while the pod records (firmware 2.2). */
 .live[hidden] { display: none; }
 .live-title { font-size: 20px; line-height: 1.2; font-weight: 650; letter-spacing: -0.01em; }
@@ -173,6 +192,7 @@ select, input[type="number"], input[type="text"], textarea {
   font: inherit; color: inherit; background: var(--surface);
   border: 1px solid var(--axis); border-radius: 6px; padding: 6px 8px;
 }
+select { max-width: 100%; }
 textarea { width: 100%; resize: vertical; }
 input[type="file"] { max-width: 100%; font-size: 14px; }
 

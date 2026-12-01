@@ -91,7 +91,7 @@ test("classify reads the pod state out of a refusal", () => {
 
 test("classify parses INFO", () => {
   assert.deepEqual(classify("DGT-1 fw=1.1 target_hz=100 window_s=10 pre=30 cols=12"),
-    { type: "info", info: { fw: "1.1", targetHz: 100, windowS: 10, pre: 30, cols: 12, live: false } });
+    { type: "info", info: { fw: "1.1", targetHz: 100, windowS: 10, pre: 30, cols: 12, live: false, vitals: false } });
 });
 
 test("classify parses BENCH", () => {
@@ -246,4 +246,9 @@ test("INFO says whether the pod can send live rows", () => {
   assert.equal(live.info.live, true);
   assert.equal(live.info.fw, "2.2.0");
   assert.equal(classify("DGT-1 fw=2.1.0 target_hz=100 window_s=5 pre=30 cols=9").info.live, false);
+});
+
+test("INFO says whether the pod can report its battery and signal strength", () => {
+  assert.equal(classify("DGT-1 fw=2.3.0 target_hz=100 window_s=5 pre=30 cols=9 live=1 vitals=1").info.vitals, true);
+  assert.equal(classify("DGT-1 fw=2.2.0 target_hz=100 window_s=5 pre=30 cols=9 live=1").info.vitals, false);
 });

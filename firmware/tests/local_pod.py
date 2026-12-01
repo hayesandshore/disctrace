@@ -14,11 +14,18 @@ stood in for: the Wi-Fi radio, and two sensors that lie still until the disc is
 
 plays a recorded capture back through the sensors instead, starting three
 seconds after each Arm, so the page sees a real throw as it happens.
+
+    python3 firmware/tests/local_pod.py --walk
+
+makes the signal strength rise and fall as if you walked to the disc and away
+again, forty seconds for the round trip, to try "Find the disc". --battery,
+--gauge and --rssi set what the stand-in battery gauge and radio report.
 """
 import argparse
 import bisect
 import math
 import os
+import random
 import runpy
 import socket
 import sys
@@ -88,6 +95,59 @@ class Replay:
         return self.reading()[4:7]
 
 
+class Bus:
+    """The I2C bus as far as the firmware uses it directly: the battery gauge.
+    gauge is "max17048" (read by the firmware), "lc709203f" (the older chip,
+    named but not read) or "none"."""
+
+    def __init__(self, gauge, percent):
+        self.gauge = gauge
+        self.percent = percent
+        self.locked = False
+
+    def try_lock(self):
+        if self.locked:
+            return False
+        self.locked = True
+        return True
+
+    def unlock(self):
+        self.locked = False
+
+    def scan(self):
+        found = [0x53, 0x6A]        # the two sensors
+        if self.gauge == "max17048":
+            found.append(0x36)
+        if self.gauge == "lc709203f":
+            found.append(0x0B)
+        return sorted(found)
+
+    def writeto_then_readfrom(self, address, out, into):
+        if address != 0x36 or self.gauge != "max17048":
+            raise OSError(19, "No such device")
+        volts = 3.5 + 0.7 * self.percent / 100       # near enough for a stand-in
+        raw = round(volts / 78.125e-6) if bytes(out)[0] == 0x02 else round(self.percent * 256)
+        into[0], into[1] = raw >> 8, raw & 0xFF
+
+
+class Signal:
+    """How strongly the stand-in radio hears the browser, in dBm. Steady, or
+    with walk: up from -85 to -40 and back down over forty seconds, a little
+    unsteady as real readings are."""
+
+    def __init__(self, rssi, walk):
+        self.rssi = rssi
+        self.walk = walk
+        self.start = time.monotonic()
+
+    def now(self):
+        if not self.walk:
+            return self.rssi
+        t = (time.monotonic() - self.start) % 40.0
+        share = t / 20.0 if t < 20.0 else 2.0 - t / 20.0
+        return round(-85 + 45 * share + random.uniform(-2, 2))
+
+
 class Sock:
     """A real socket that shows only what a CircuitPython 10.3.2 socket has."""
 
@@ -119,9 +179,9 @@ class Sock:
         self._real.close()
 
 
-def stand_ins(disc, where):
+def stand_ins(disc, where, bus, signal):
     board = types.ModuleType("board")
-    board.STEMMA_I2C = object
+    board.STEMMA_I2C = lambda: bus
 
     adxl = types.ModuleType("adafruit_adxl37x")
 
@@ -171,6 +231,11 @@ def stand_ins(disc, where):
         def start_ap(self, ssid, password=b"", *, channel=1, authmode=(), max_connections=4):
             self.ap_active = True
 
+        @property
+        def stations_ap(self):
+            # One phone joined: the browser on this computer.
+            return [types.SimpleNamespace(ipv4_address="127.0.0.1", rssi=signal.now())]
+
     wifi.radio = Radio()
 
     socketpool = types.ModuleType("socketpool")
@@ -211,12 +276,18 @@ def main():
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--throw", type=Path, default=None,
                         help="a saved capture (CSV) to play back through the sensors three seconds after each Arm")
+    parser.add_argument("--battery", type=float, default=71.0, help="battery percent the gauge reports (default 71)")
+    parser.add_argument("--gauge", choices=("max17048", "lc709203f", "none"), default="max17048",
+                        help="which battery gauge the board has (default max17048, the one the firmware reads)")
+    parser.add_argument("--rssi", type=int, default=-58, help="signal strength the radio reports, in dBm (default -58)")
+    parser.add_argument("--walk", action="store_true",
+                        help="signal strength rises and falls, as if walking to the disc and away again")
     args = parser.parse_args()
     disc = Replay(args.throw.resolve()) if args.throw else Disc()
     if args.drive is None or not (args.drive / "code.py").exists():
         sys.exit("No packaged firmware found. Run firmware/package_wifi.py first.")
     os.chdir(args.drive)                # the firmware opens www/... beside itself
-    sys.modules.update(stand_ins(disc, (args.host, args.port)))
+    sys.modules.update(stand_ins(disc, (args.host, args.port), Bus(args.gauge, args.battery), Signal(args.rssi, args.walk)))
     print("Simulated pod%s. Open http://localhost:%d/?link=wifi  (Ctrl-C stops it)" % (
         ", playing back %s" % args.throw.name if args.throw else "", args.port), flush=True)
     try:
