@@ -531,27 +531,32 @@ test("the live speed chart has a placeholder scale until the speed can be read",
 });
 
 // Battery and finder (firmware 2.3) ---------------------------------------------------------------
-test("the battery line gives percent and volts", () => {
-  assert.deepEqual(batteryView({ batV: 3.92, batPct: 71.4, rssi: -58 }), { text: "Battery 71%, 3.92 V", low: false });
+test("the battery shows as a percent alone", () => {
+  assert.deepEqual(batteryView({ batV: 3.92, batPct: 71.4, rssi: -58 }),
+    { percent: 71, text: "71%", low: false, label: "Battery 71%", detail: "3.92 V" });
 });
 
-test("there is no battery line without a battery reading", () => {
+test("there is no battery without a battery reading", () => {
   assert.equal(batteryView(null), null);
   assert.equal(batteryView({ batV: null, batPct: null, rssi: -58 }), null);
 });
 
-test("a battery under 15% is called low", () => {
-  assert.deepEqual(batteryView({ batV: 3.52, batPct: 12.2, rssi: null }), { text: "Battery low: 12%, 3.52 V", low: true });
+test("a battery under 15% is low, and says so to a screen reader", () => {
+  const view = batteryView({ batV: 3.52, batPct: 12.2, rssi: null });
+  assert.equal(view.text, "12%");
+  assert.equal(view.low, true);
+  assert.equal(view.label, "Battery low, 12%");
   assert.equal(batteryView({ batV: 3.6, batPct: 15, rssi: null }).low, false);
 });
 
 test("a gauge reading over 100% or under 0% is shown as 100% or 0%", () => {
-  assert.equal(batteryView({ batV: 4.2, batPct: 101.6, rssi: null }).text, "Battery 100%, 4.20 V");
-  assert.equal(batteryView({ batV: 3.1, batPct: -0.4, rssi: null }).text, "Battery low: 0%, 3.10 V");
+  assert.equal(batteryView({ batV: 4.2, batPct: 101.6, rssi: null }).text, "100%");
+  assert.equal(batteryView({ batV: 3.1, batPct: -0.4, rssi: null }).percent, 0);
 });
 
-test("a battery reading without volts still shows the percent", () => {
-  assert.equal(batteryView({ batV: null, batPct: 55, rssi: null }).text, "Battery 55%");
+test("volts are kept as a detail, and left out when the pod gave none", () => {
+  assert.equal(batteryView({ batV: 3.1, batPct: 40, rssi: null }).detail, "3.10 V");
+  assert.equal(batteryView({ batV: null, batPct: 55, rssi: null }).detail, "");
 });
 
 test("the finder says it is listening until the pod has answered or gone quiet", () => {

@@ -86,7 +86,7 @@ What was checked, and what was not:
 
 With firmware 2.3.0 the page asks the pod for two more things: its battery level, and how strongly the pod hears this phone.
 
-- **Battery** shows next to Disconnect, as percent and volts, and reads `Battery low:` under 15%. The page asks every 30 seconds, and not while the pod is armed or recording.
+- **Battery** shows next to Disconnect as a small battery icon and a percent, for example `71%`. Under 15% the percent turns bold and the icon's fill turns red. Hovering over it shows the volts. The page asks every 30 seconds, and not while the pod is armed or recording.
 - **Find the disc** opens a signal meter for a disc that is lost nearby. The closeness number goes from 0 to 100 and a tick and buzz speed up as the signal gets stronger. It is a signal strength: it is not a distance and it cannot tell which way the disc is. It keeps asking while the link is down, says **Out of reach**, and starts again by itself when the phone is back on the pod's Wi-Fi.
 - Closing the finder leaves one line in the diagnostics console, for example `Finder: 141 answers, 3 missed. Signal from -86 dBm to -39 dBm.`
 

@@ -69,7 +69,7 @@ Firmware 2.3.0 is 2.2.0 with one addition: the page can ask the pod for its batt
 
 **What the page shows.**
 
-- **Battery** next to Disconnect, for example `Battery 71%, 3.92 V`, asked for every 30 seconds. Under 15% it reads `Battery low:`. With the finder closed the page does not ask while the pod is armed or recording, and keeps showing the last reading.
+- **Battery** next to Disconnect: a small battery icon and a percent, for example `71%`, asked for every 30 seconds. Under 15% the percent turns bold and the icon's fill turns red. Hovering over it on a computer shows the volts. With the finder closed the page does not ask while the pod is armed or recording, and keeps showing the last reading.
 - **Find the disc** opens a signal meter: a closeness number from 0 to 100, the signal strength in dBm under it, a line saying getting closer or further, and a tick and buzz that speed up as the signal gets stronger. It asks about three times a second. **Ticks** switches the sound and buzz off.
 - The meter is a signal strength. It is not a distance and it cannot tell which way the disc is. Walk, and follow the number up.
 - If the pod stops answering, the meter says **Out of reach** and keeps asking. It starts again by itself when the phone is back on the pod's Wi-Fi.

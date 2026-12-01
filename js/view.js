@@ -338,15 +338,21 @@ export function liveSummary({ answers, misses, typeAfterS, speedAfterS }) {
     : `${counts} ${type}, speed ${speedAfterS.toFixed(1)} s after.`;
 }
 
-/** The battery line, from the pod's vitals: { text, low }, or null when the
- *  pod gave no battery reading. The gauge can read a little over 100% on a
- *  full battery and under 0% on a flat one. */
+/** The battery in the header, from the pod's vitals, or null when the pod gave
+ *  no battery reading: `percent` fills the icon, `text` sits beside it, `label`
+ *  is what a screen reader says, and `detail` (the volts) shows on hover. The
+ *  gauge can read a little over 100% on a full battery and under 0% on a flat one. */
 export function batteryView(vitals) {
   if (!vitals || vitals.batPct === null) return null;
   const percent = Math.round(Math.min(100, Math.max(0, vitals.batPct)));
   const low = percent < 15;
-  const volts = vitals.batV === null ? "" : `, ${vitals.batV.toFixed(2)} V`;
-  return { text: `${low ? "Battery low:" : "Battery"} ${percent}%${volts}`, low };
+  return {
+    percent,
+    text: `${percent}%`,
+    low,
+    label: low ? `Battery low, ${percent}%` : `Battery ${percent}%`,
+    detail: vitals.batV === null ? "" : `${vitals.batV.toFixed(2)} V`,
+  };
 }
 
 /** The console line left when the finder closes. With the distances walked,

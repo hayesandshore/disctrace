@@ -525,8 +525,12 @@ function renderBattery() {
   const view = ui.vitalsOk ? batteryView(ui.vitals) : null;
   const line = $("#battery");
   line.hidden = !view;
-  line.textContent = view ? view.text : "";
   line.classList.toggle("low", Boolean(view?.low));
+  if (!view) return;
+  $("#battery-fill").style.width = `${view.percent}%`;
+  $("#battery-text").textContent = view.text;
+  line.setAttribute("aria-label", view.label);
+  line.title = view.detail;
 }
 
 function findNow() {
