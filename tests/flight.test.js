@@ -607,7 +607,7 @@ test("a flight too short for a speed reading has no time for one", () => {
  *  spin fades away over `fadeMs` as if the disc were caught. */
 function gentleCapture({
   spinRpm = 120, pushG = 3, pushMs = 150, releaseMs = 200, flightMs = 600, knockG = 10, knock = true,
-  fadeMs = 300, uneven = 0, from = -300, to = 3000, stepMs = 10, radiusMm = 26.8,
+  fadeMs = 300, uneven = 0, from = -300, to = 3000, stepMs = 10, radiusMm = 26.8, laterKnockMs = null,
 } = {}) {
   const w = spinRpm * RAD_PER_RPM;
   const centripetal = (w * w * radiusMm) / 1000 / G;
@@ -637,6 +637,8 @@ function gentleCapture({
       [gx, gy, gz] = [5, 3, 0.4 * w];        // rattling to rest
     } else if (!knock && t >= landMs && t < landMs + fadeMs) {
       gz = w * (1 - (t - landMs) / fadeMs);
+    } else if (laterKnockMs !== null && t >= laterKnockMs && t < laterKnockMs + stepMs) {
+      az = OFFSET.az - knockG;       // put down hard, long after the spin was stopped
     }
     rows.push({ t, ax, ay, az, gx, gy, gz, rpm: gz / RAD_PER_RPM, nearLimit: false, imu: null });
   }
@@ -677,6 +679,12 @@ test("a disc twirled in the hand, with no push behind it, is not a throw", () =>
 
 test("a gentle push whose spin fades away with no knock, as in a catch, is not a throw", () => {
   const rows = gentleCapture({ knock: false, flightMs: 600 });
+  assert.deepEqual(analyseFlight(rows, { radiusMm: 26.8 }), { found: false });
+});
+
+test("a spin stopped by hand is not a flight, even if the disc is knocked later", () => {
+  // Steady for 0.4 s, slowed to a stop over 0.3 s, then put down hard a second after that.
+  const rows = gentleCapture({ knock: false, flightMs: 400, fadeMs: 300, laterKnockMs: 1900 });
   assert.deepEqual(analyseFlight(rows, { radiusMm: 26.8 }), { found: false });
 });
 

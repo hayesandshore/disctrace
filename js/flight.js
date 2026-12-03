@@ -369,7 +369,7 @@ function spinThroughFlight(rows, offset, radiusMm, releaseMs, landMs, landed) {
  *  measured). No sensor distance is suggested either, because the spin's pull
  *  is only a few tenths of a g. The type goes by spin alone: at this pace the
  *  lift is too small to tell which way up the disc flew. */
-function gentleFlight(rows, span, offset, type) {
+function gentleFlight(rows, span, offset, spinSign, type) {
   const releaseMs = rows[span.release].t;
   const landMs = rows[span.land].t;
   const flightMs = landMs - releaseMs;
@@ -385,7 +385,7 @@ function gentleFlight(rows, span, offset, type) {
     releaseS: releaseMs / 1000,
     landS: landMs / 1000,
     flightS: flightMs / 1000,
-    spinSign: Math.sign(mean(between(rows, releaseMs, landMs).map((row) => row.gz))) || 1,
+    spinSign,
     spinReleaseRpm,
     spinLandRpm: gyroRpm(landMs - 180, landMs - 30),
     spinRpm: rows.map((row) => (row.t < releaseMs || row.t > landMs ? null : Math.abs(row.gz) * RPM_PER_RAD_S)),
@@ -425,7 +425,7 @@ export function analyseFlight(rows, {
 
   const spinSign = mean(between(rows, releaseMs + 100, landMs - 50).map((row) => row.gz)) < 0 ? -1 : 1;
   const backhandSign = handedness === "left" ? -1 : 1;
-  if (span.gentle) return gentleFlight(rows, span, offset, spinSign === backhandSign ? "backhand" : "forehand");
+  if (span.gentle) return gentleFlight(rows, span, offset, spinSign, spinSign === backhandSign ? "backhand" : "forehand");
 
   const spinAt = (fromMs, toMs) => {
     const window = between(rows, fromMs, toMs);
