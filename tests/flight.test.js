@@ -94,7 +94,8 @@ test("a recording where the disc was only held finds no throw", () => {
 });
 
 test("a gentle hand spin is not called a throw", () => {
-  const rows = throwCapture({ spinRpm: 124, pullG: 2.9, flightMs: 600 });
+  // Spun up by hand and left to run down: no knock ends it. With a knock it would be a putt.
+  const rows = gentleCapture({ spinRpm: 124, pushG: 2.9, flightMs: 600, knock: false, fadeMs: 1500 });
   assert.equal(analyseFlight(rows, { radiusMm: 26.8 }).found, false);
 });
 
@@ -593,4 +594,123 @@ test("a flight too short for a speed reading has no time for one", () => {
   assert.equal(flight.found, true);
   assert.equal(flight.releaseSpeedMps, null);
   assert.equal(flight.speedToS, null);
+});
+
+// Putts and other gentle throws -------------------------------------------------------------
+// A push too soft for the rule above. The gyro stays in range for the whole
+// of one, so the release is where the spin stops rising and the flight lasts
+// while the spin holds steady, up to a knock.
+
+/** A gentle throw as the pod would record it. The push rises and falls over
+ *  `pushMs` while the spin ramps up; in the air the sensor feels only the
+ *  spin's own pull; the flight ends in a knock, or with `knock: false` the
+ *  spin fades away over `fadeMs` as if the disc were caught. */
+function gentleCapture({
+  spinRpm = 120, pushG = 3, pushMs = 150, releaseMs = 200, flightMs = 600, knockG = 10, knock = true,
+  fadeMs = 300, uneven = 0, from = -300, to = 3000, stepMs = 10, radiusMm = 26.8,
+} = {}) {
+  const w = spinRpm * RAD_PER_RPM;
+  const centripetal = (w * w * radiusMm) / 1000 / G;
+  const landMs = releaseMs + flightMs;
+  const rows = [];
+  for (let t = from; t <= to; t += stepMs) {
+    let ax = OFFSET.ax;
+    let ay = OFFSET.ay;
+    let az = OFFSET.az - 1;
+    let [gx, gy, gz] = [0, 0, 0];
+    if (t >= releaseMs - pushMs && t < releaseMs) {
+      const part = (t - (releaseMs - pushMs)) / pushMs;
+      const inPlane = pushG * Math.sin(Math.PI * part) + centripetal * part * part;
+      ax += -0.42 * inPlane;
+      ay += -0.91 * inPlane;
+      gz = w * part;
+    } else if (t >= releaseMs && t < landMs) {
+      const s = (t - releaseMs) / 1000;
+      ax += -0.42 * centripetal;
+      ay += -0.91 * centripetal;
+      az = OFFSET.az - 0.2;
+      gz = w * (1 + uneven * Math.sin(2 * Math.PI * 3 * s));
+    } else if (knock && t >= landMs && t < landMs + stepMs) {
+      az = OFFSET.az - knockG;
+      [gx, gy] = [6, -4];
+    } else if (knock && t >= landMs && t < landMs + 150) {
+      [gx, gy, gz] = [5, 3, 0.4 * w];        // rattling to rest
+    } else if (!knock && t >= landMs && t < landMs + fadeMs) {
+      gz = w * (1 - (t - landMs) / fadeMs);
+    }
+    rows.push({ t, ax, ay, az, gx, gy, gz, rpm: gz / RAD_PER_RPM, nearLimit: false, imu: null });
+  }
+  return rows;
+}
+
+test("a gentle push that leaves the disc spinning steadily until a knock is a putt", () => {
+  const flight = analyseFlight(gentleCapture({ spinRpm: 120, releaseMs: 200, flightMs: 600 }), { radiusMm: 26.8 });
+  assert.equal(flight.found, true);
+  assert.equal(flight.gentle, true);
+  assert.equal(flight.complete, true);
+  within(flight.releaseS, 0.2, 0.02, "release");
+  within(flight.landS, 0.8, 0.02, "landing");
+  within(flight.spinReleaseRpm, 120, 1, "spin at release");
+  assert.equal(flight.type, "backhand");
+});
+
+test("a putt that spins the other way is a forehand putt, mirrored for a left-hander", () => {
+  const rows = gentleCapture({ spinRpm: -120 });
+  assert.equal(analyseFlight(rows, { radiusMm: 26.8 }).type, "forehand");
+  assert.equal(analyseFlight(rows, { radiusMm: 26.8, handedness: "left" }).type, "backhand");
+});
+
+test("a putt only 0.3 s in the air is still found", () => {
+  const flight = analyseFlight(gentleCapture({ flightMs: 300 }), { radiusMm: 26.8 });
+  assert.equal(flight.gentle, true);
+  within(flight.flightS, 0.3, 0.03, "time in the air");
+});
+
+test("a full throw is not marked gentle", () => {
+  assert.equal(analyseFlight(throwCapture(), { radiusMm: 26.8 }).gentle, false);
+});
+
+test("a disc twirled in the hand, with no push behind it, is not a throw", () => {
+  const rows = gentleCapture({ pushG: 0.5, flightMs: 1000 });
+  assert.deepEqual(analyseFlight(rows, { radiusMm: 26.8 }), { found: false });
+});
+
+test("a gentle push whose spin fades away with no knock, as in a catch, is not a throw", () => {
+  const rows = gentleCapture({ knock: false, flightMs: 600 });
+  assert.deepEqual(analyseFlight(rows, { radiusMm: 26.8 }), { found: false });
+});
+
+test("a spin that wanders by a fifth, as a disc turned in the hand does, is not a flight", () => {
+  const rows = gentleCapture({ uneven: 0.2, flightMs: 1000 });
+  assert.deepEqual(analyseFlight(rows, { radiusMm: 26.8 }), { found: false });
+});
+
+test("a spin under 60 RPM is too slow to call a putt", () => {
+  assert.deepEqual(analyseFlight(gentleCapture({ spinRpm: 45 }), { radiusMm: 26.8 }), { found: false });
+});
+
+test("a hard push with only a third of a second in the air is not called a putt", () => {
+  const rows = gentleCapture({ pushG: 9, spinRpm: 200, flightMs: 300 });
+  assert.deepEqual(analyseFlight(rows, { radiusMm: 26.8 }), { found: false });
+});
+
+test("the rows of a putt before it lands hold no throw yet, so the live card waits", () => {
+  const rows = gentleCapture({ releaseMs: 200, flightMs: 600 }).filter((row) => row.t < 700);
+  assert.deepEqual(analyseFlight(rows, { radiusMm: 26.8 }), { found: false });
+});
+
+test("the first rows of a full throw are not mistaken for a putt", () => {
+  // Spin the gyro can follow, and a jolt early in the flight that could pass for a knock.
+  const rows = throwCapture({ spinRpm: 300, releaseMs: 200, flightMs: 2500 });
+  rows.find((row) => row.t === 500).az -= 6;
+  for (const upTo of [450, 520, 600, 700]) {
+    const flight = analyseFlight(rows.filter((row) => row.t <= upTo), { radiusMm: 26.8 });
+    assert.ok(!flight.found || !flight.gentle, `rows up to ${upTo} ms`);
+  }
+});
+
+test("a short flight's wobble is read only from rows in the air", () => {
+  const flight = analyseFlight(gentleCapture({ flightMs: 350 }), { radiusMm: 26.8 });
+  assert.ok(flight.wobble.releaseDps < 5, `wobble at release ${flight.wobble.releaseDps}`);
+  assert.ok(flight.wobble.landDps === null || flight.wobble.landDps < 5, `wobble before landing ${flight.wobble.landDps}`);
 });

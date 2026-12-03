@@ -19,6 +19,16 @@ const MIN_PUSH_G = 5;
 const MIN_SPIN_RAD_S = 100 / RPM_PER_RAD_S;
 const SPIN_HOLD_MS = 500;
 const MIN_FLIGHT_MS = 400;
+// What counts as a putt or other gentle throw: a push too soft for the rule
+// above, then a spin the gyro can follow that holds steady until a knock. Set
+// from the two putts of 29 Nov 2026, which pushed at 3.9 and 4.4 g and spun at
+// 102 and 149 RPM.
+const GENTLE_PUSH_G = 2.5;            // Total, offset removed. A disc lying still reads 1.
+const GENTLE_PUSH_WITHIN_MS = 300;    // The push comes this soon before the release.
+const GENTLE_SPIN_RAD_S = 60 / RPM_PER_RAD_S;
+const GENTLE_HOLD_MS = 250;           // Shortest flight, and how long the spin is watched to call it steady.
+const GENTLE_RELEASE_BAND = 0.05;     // The spin has stopped rising: every row this close to the mean.
+const GENTLE_FLIGHT_BAND = 0.1;       // In the air the spin stays this close to it.
 // What counts as a landing: a sudden change in the reading, well after release.
 const LANDING_JUMP_G = 4;
 const LANDING_Z_G = 5;
@@ -75,7 +85,7 @@ function findFlight(rows, offset) {
     for (let k = start; k < end && spinning; k++) spinning = Math.abs(rows[k].gz) >= MIN_SPIN_RAD_S;
     if (spinning && (peak < 0 || pull[i] > pull[peak])) peak = i;
   }
-  if (peak < 0) return null;
+  if (peak < 0) return findGentleFlight(rows, offset, pull, size);
 
   // Release: the push has fallen back to the steady pull of the spin alone.
   const peakMs = rows[peak].t;
@@ -103,7 +113,43 @@ function findFlight(rows, offset) {
     }
   }
   if (rows[land].t - releaseMs < MIN_FLIGHT_MS) return null;
-  return { release, land, complete, level };
+  return { release, land, complete, level, gentle: false };
+}
+
+/** A putt or other gentle throw in the rows, in the shape `findFlight` gives,
+ *  or null. Read from the gyro, which stays in range for the whole of one.
+ *  - Release: the first row from which the spin holds steady.
+ *  - Before it, a push: more than handling the disc gives, less than a throw's.
+ *  - Landing: the first knock. A spin that changes with no knock was a hand on
+ *    the disc, not a flight, so a putt is only found once it has landed. */
+function findGentleFlight(rows, offset, pull, size) {
+  const count = rows.length;
+  for (let release = 0; release < count; release++) {
+    const releaseMs = rows[release].t;
+    const held = indexAt(rows, releaseMs + GENTLE_HOLD_MS, release);
+    if (held >= count) return null;
+    const level = mean(rows.slice(release, held).map((row) => row.gz));
+    const size0 = Math.abs(level);
+    if (size0 < GENTLE_SPIN_RAD_S || size0 > GYRO_CEILING_RAD_S) continue;
+    if (rows.slice(release, held).some((row) => Math.abs(row.gz - level) > GENTLE_RELEASE_BAND * size0)) continue;
+
+    let push = 0;
+    let hardest = 0;
+    for (let i = indexAt(rows, releaseMs - GENTLE_PUSH_WITHIN_MS); i <= release; i++) {
+      push = Math.max(push, Math.hypot(rows[i].ax - offset.ax, rows[i].ay - offset.ay, rows[i].az - offset.az));
+      hardest = Math.max(hardest, pull[i]);
+    }
+    if (push < GENTLE_PUSH_G || hardest >= MIN_PUSH_G) continue;
+
+    const steadyZ = mean(rows.slice(release, held).map((row) => row.az));
+    for (let i = held; i < count; i++) {
+      if (Math.abs(size[i] - size[i - 1]) > LANDING_JUMP_G || Math.abs(rows[i].az - steadyZ) > LANDING_Z_G) {
+        return { release, land: i, complete: true, level: mean(pull.slice(release, held)), gentle: true };
+      }
+      if (Math.abs(rows[i].gz - level) > GENTLE_FLIGHT_BAND * size0) break;
+    }
+  }
+  return null;
 }
 
 const between = (rows, fromMs, toMs) => rows.filter((row) => row.t >= fromMs && row.t < toMs);
@@ -226,7 +272,8 @@ function wobbleDps(rows) {
  *  `releaseDeg` is the tilt that wobble amounts to, for a flat disc, which
  *  turns off-axis at w_t when tilted by atan(w_t / 2 w_s) from its spin axis. */
 function wobbleThroughFlight(rows, releaseMs, landMs, complete, spinReleaseRpm) {
-  const releaseDps = wobbleDps(between(rows, releaseMs + 100, releaseMs + 500));
+  // Both stretches stay inside the flight, however short it was.
+  const releaseDps = wobbleDps(between(rows, releaseMs + 100, Math.min(releaseMs + 500, landMs - 50)));
   let settleS = null;
   for (let start = releaseMs + 100; start + 200 <= landMs - 50 && settleS === null; start += 100) {
     const dps = wobbleDps(between(rows, start, start + 200));
@@ -236,7 +283,7 @@ function wobbleThroughFlight(rows, releaseMs, landMs, complete, spinReleaseRpm) 
     releaseDps,
     releaseDeg: releaseDps === null || !spinReleaseRpm ? null
       : Math.atan(releaseDps / DEG_PER_RAD / ((2 * spinReleaseRpm) / RPM_PER_RAD_S)) * DEG_PER_RAD,
-    landDps: complete ? wobbleDps(between(rows, landMs - 600, landMs - 100)) : null,
+    landDps: complete ? wobbleDps(between(rows, Math.max(releaseMs + 100, landMs - 600), landMs - 100)) : null,
     settleS,
   };
 }
@@ -315,6 +362,47 @@ function spinThroughFlight(rows, offset, radiusMm, releaseMs, landMs, landed) {
   return out;
 }
 
+/** What the page says about a putt or other gentle throw, in the shape
+ *  `analyseFlight` returns. Spin is the gyro's own reading. There is no
+ *  distance or speed: at a putt's pace the air drag in the disc's plane is
+ *  too small to read (throw 14 of 29 Nov came out at 10 ft against 18 ft
+ *  measured). No sensor distance is suggested either, because the spin's pull
+ *  is only a few tenths of a g. The type goes by spin alone: at this pace the
+ *  lift is too small to tell which way up the disc flew. */
+function gentleFlight(rows, span, offset, type) {
+  const releaseMs = rows[span.release].t;
+  const landMs = rows[span.land].t;
+  const flightMs = landMs - releaseMs;
+  const gyroRpm = (fromMs, toMs) => {
+    const window = between(rows, fromMs, toMs);
+    return window.length ? Math.abs(mean(window.map((row) => row.gz))) * RPM_PER_RAD_S : null;
+  };
+  const spinReleaseRpm = gyroRpm(releaseMs, releaseMs + GENTLE_HOLD_MS);
+  return {
+    found: true,
+    gentle: true,
+    complete: true,
+    releaseS: releaseMs / 1000,
+    landS: landMs / 1000,
+    flightS: flightMs / 1000,
+    spinSign: Math.sign(mean(between(rows, releaseMs, landMs).map((row) => row.gz))) || 1,
+    spinReleaseRpm,
+    spinLandRpm: gyroRpm(landMs - 180, landMs - 30),
+    spinRpm: rows.map((row) => (row.t < releaseMs || row.t > landMs ? null : Math.abs(row.gz) * RPM_PER_RAD_S)),
+    radius: null,
+    liftG: mean(between(rows, releaseMs + 0.2 * flightMs, releaseMs + 0.8 * flightMs).map((row) => row.az)) - offset.az,
+    inverted: false,
+    type,
+    dragIntegral: null,
+    distanceM: null,
+    releaseSpeedMps: null,
+    speedMps: rows.map(() => null),
+    speedToS: null,
+    wobble: wobbleThroughFlight(rows, releaseMs, landMs, true, spinReleaseRpm),
+    landing: landingDetails(rows, span.land, offset),
+  };
+}
+
 /** Everything the page says about the throw in a capture. `{ found: false }`
  *  when the recording holds no throw.
  *  - `handedness` is "right" or "left": a left-hander's spin is mirrored.
@@ -324,7 +412,8 @@ function spinThroughFlight(rows, offset, radiusMm, releaseMs, landMs, landed) {
  *    `releaseSpeedMps` is the first reading, about 0.4 s after the release.
  *    `speedToS` is when the last reading was taken: each needs 0.6 s of rows
  *    around it, so rows after that time repeat it. Null with no reading.
- *  - `spinRpm` has one estimated spin per row, null outside the flight. */
+ *  - `spinRpm` has one estimated spin per row, null outside the flight.
+ *  - `gentle` is true for a putt or other gentle throw: see `gentleFlight`. */
 export function analyseFlight(rows, {
   radiusMm, offset = DEFAULT_OFFSET_G, handedness = "right", dragConstant = DEFAULT_DRAG_CONSTANT,
 } = {}) {
@@ -334,17 +423,19 @@ export function analyseFlight(rows, {
   const landMs = rows[span.land].t;
   const flightMs = landMs - releaseMs;
 
+  const spinSign = mean(between(rows, releaseMs + 100, landMs - 50).map((row) => row.gz)) < 0 ? -1 : 1;
+  const backhandSign = handedness === "left" ? -1 : 1;
+  if (span.gentle) return gentleFlight(rows, span, offset, spinSign === backhandSign ? "backhand" : "forehand");
+
   const spinAt = (fromMs, toMs) => {
     const window = between(rows, fromMs, toMs);
     return window.length < 5 ? null : pullToRadS(spinPull(window, offset), radiusMm) * RPM_PER_RAD_S;
   };
-  const spinSign = mean(between(rows, releaseMs + 100, landMs - 50).map((row) => row.gz)) < 0 ? -1 : 1;
 
   // In a normal flight the air holds the disc up from below, which this board
   // reads as negative z. A disc flying upside down reads the other way.
   const liftG = mean(between(rows, releaseMs + 0.2 * flightMs, releaseMs + 0.8 * flightMs).map((row) => row.az)) - offset.az;
   const inverted = liftG > INVERTED_LIFT_G;
-  const backhandSign = handedness === "left" ? -1 : 1;
   const type = inverted ? "overhand" : spinSign === backhandSign ? "backhand" : "forehand";
 
   const drag = dragThroughFlight(rows, offset, radiusMm, spinSign, releaseMs + 100, landMs - 30);
@@ -354,6 +445,7 @@ export function analyseFlight(rows, {
   const spinReleaseRpm = spinAt(releaseMs + 150, releaseMs + 450);
   return {
     found: true,
+    gentle: false,
     complete: span.complete,
     releaseS: releaseMs / 1000,
     landS: landMs / 1000,

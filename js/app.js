@@ -1097,7 +1097,8 @@ function renderThrow() {
       el("p", { class: "radius-note", id: "tuning-note", text: tuningNote({
         measured: samples.filter((sample) => sample.dragIntegral > 0).length, tuned: tuned !== null,
       }) }),
-      el("p", { class: "radius-note", text: "Type, distance and speed are estimates, checked so far against five throws of one disc. "
+      el("p", { class: "radius-note", text: "Type, distance and speed are estimates, checked so far on one disc: type on 11 throws, "
+        + "distance to within 12 ft of phone GPS on 8, speed against nothing yet. "
         + "Speed and distance are through the air: wind and a curved flight change them, roll after landing is not counted, "
         + "and speed reads low late in a high, floating throw." }));
   }
