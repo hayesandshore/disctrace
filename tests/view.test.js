@@ -673,3 +673,10 @@ test("the live charts draw a putt's spin and leave its speed line empty", () => 
   assert.deepEqual(charts.spin.values, [149.2, 148.9]);
   assert.deepEqual(charts.speed.values, [null, null]);
 });
+
+test("the measured-distance box on a putt says there is no estimate to check", () => {
+  assert.match(measuredNote({ estimateM: null, measuredFt: null, gentle: true }), /putt has no distance estimate/);
+  assert.match(measuredNote({ estimateM: null, measuredFt: 18, gentle: true }), /putt has no distance estimate/);
+  // A full throw keeps its wording.
+  assert.match(measuredNote({ estimateM: 38.4, measuredFt: null, gentle: false }), /check the estimate/);
+});

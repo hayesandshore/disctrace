@@ -413,7 +413,8 @@ export function findView({ reading, misses, answered }) {
 }
 
 /** What the throw page says beside the measured-distance box. */
-export function measuredNote({ estimateM, measuredFt }) {
+export function measuredNote({ estimateM, measuredFt, gentle = false }) {
+  if (gentle) return "A putt has no distance estimate to check, so a distance typed here is only kept with the throw.";
   if (measuredFt === null || measuredFt === undefined) return "Type the tape or GPS distance to check the estimate and tune it.";
   if (estimateM === null) return "";
   const gap = Math.round(estimateM * FEET_PER_M - measuredFt);

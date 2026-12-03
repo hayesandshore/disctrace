@@ -1089,7 +1089,7 @@ function renderThrow() {
     });
     const compared = record.measuredFt && !flight.complete
       ? "Not used for tuning: the recording ended before the landing."
-      : measuredNote({ estimateM: flight.distanceM, measuredFt: record.measuredFt ?? null });
+      : measuredNote({ estimateM: flight.distanceM, measuredFt: record.measuredFt ?? null, gentle: flight.gentle });
     flightNote = el("div", {},
       el("div", { class: "flight-note" }, el("label", { for: "handedness", text: "Thrower" }), hand),
       el("div", { class: "flight-note" }, el("label", { for: "measured-ft", text: "Measured distance" }), measured,

@@ -13,6 +13,7 @@ Versions 1.0.1 and 1.1.1 were the first hardened versions. A review found gaps i
 | `firmware_2.1.0/code.py` | Wi-Fi instead of Bluetooth, with USB as a backup and the 1.0.2 capture. The pod serves the page itself. | To try Wi-Fi. See `WIFI.md`: it needs the `www` folder too. |
 | `firmware_2.2.0/code.py` | 2.1.0 plus live numbers: the page can read the rows of a throw while it is still being recorded. A test, not yet run on the board. | To try live numbers. See "Live numbers" in `WIFI.md`. |
 | `firmware_2.3.0/code.py` | 2.2.0 plus the battery level and the signal strength, for the page's battery line and its Find the disc meter. A test, not yet run on the board. | To try those. See "Battery level and Find the disc" in `WIFI.md`. |
+| `firmware_2.4.0/code.py` | 2.3.0 with a new trigger: a recording starts on spin that lasts a tenth of a second, not on one knock, and keeps 0.6 s from before it. A test, not yet run on the board. | To stop knocks setting the pod off early. See "The trigger" in `WIFI.md`. |
 
 ## Why
 
