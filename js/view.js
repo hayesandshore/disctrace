@@ -28,7 +28,7 @@ function summaryFacts(summary) {
 
 /** Returns { tone, title, detail, facts, progress, primary, secondary }. */
 export function podView({
-  state, sim, bluetooth, wifi = false, usb = false, via = null, confirmDiscard, failure, choosing = false, live = false,
+  state, sim, bluetooth, wifi = false, usb = false, via = null, confirmDiscard, failure, choosing = false, live = false, angles = false,
 }) {
   const view = { tone: "offline", title: "", detail: "", facts: [], progress: null, primary: null, secondary: [] };
 
@@ -105,6 +105,8 @@ export function podView({
       view.detail = "Recording starts when the pod feels the throw, and carries on if this device goes out of range.";
       // live: this page is reading the rows as they are recorded (firmware 2.2).
       if (live) view.detail += " Live numbers are on: they only show while this device is in Wi-Fi reach of the disc.";
+      // angles: the pod is keeping the fast recording, which has to reach back to a still disc.
+      if (angles) view.detail += " Angles are on: hold the disc still for a moment, then throw within about five seconds.";
       if (sim) {
         view.secondary.push({ id: "sim-throw", label: "Simulate a throw" }, { id: "sim-handspin", label: "Simulate a hand spin" });
       }
@@ -268,6 +270,68 @@ export function flightStats(flight) {
     wobbleStat(flight),
     ...(flight.landing ? [landingStat(flight.landing)] : []),
   ];
+}
+
+// Angles at release (test) -----------------------------------------------------------
+const NO_ANGLES = {
+  "no-data": "No angles: the fast recording is empty.",
+  "no-throw": "No throw was found in the fast recording, so there are no angles.",
+  "no-release": "No angles: the fast recording ended before the disc had left the hand.",
+  "no-still": "No angles: the disc was never held still before this throw, or the fast recording did not reach back "
+    + "that far. Hold the disc still for a moment, then throw within about five seconds.",
+};
+const LONG_GAP_MS = 5000;
+
+// An angle to one decimal with the side it leans to; no side when it rounds to nothing.
+function sided(degrees, positive, negative, neither) {
+  const shown = Math.abs(degrees).toFixed(1);
+  if (shown === "0.0") return `0.0°, ${neither}`;
+  return `${shown}° ${degrees > 0 ? positive : negative}`;
+}
+
+/** The angles block on the throw page: { title, items: [{ name, value, small }],
+ *  notes, reason }, or null for a throw that came with no fast recording.
+ *  result: what attitude.js's releaseAngles made of the throw's fast recording.
+ *  error: why the fast recording did not arrive, when it was asked for. */
+export function angleStats({ result, error = null }) {
+  const title = "Angles at release (test)";
+  if (!result) {
+    if (!error) return null;
+    return { title, items: [], notes: [], reason: `No angles: the fast recording did not arrive with this throw. ${error}` };
+  }
+  if (!result.ok) return { title, items: [], notes: [], reason: NO_ANGLES[result.reason] ?? "No angles could be worked out." };
+  const notes = [];
+  if (result.stillGrade === "loose") {
+    notes.push("The disc was only held loosely still before this throw, so expect a degree or so more error.");
+  }
+  if (result.sinceStillMs > LONG_GAP_MS) {
+    notes.push(`The throw came ${(result.sinceStillMs / 1000).toFixed(1)} s after the disc was last held still. `
+      + "Past about five seconds the angles drift by more than a degree.");
+  }
+  notes.push("Test build. These come from the fast recording, and have been checked on made-up throws only, not against video.");
+  return {
+    title,
+    items: [
+      { name: "Hyzer angle", value: sided(result.hyzerDeg, "hyzer", "anhyzer", "flat"), small: "side-to-side tilt against level" },
+      { name: "Nose angle", value: sided(result.noseDeg, "nose up", "nose down", "level"), small: "front-to-back tilt against the flight path" },
+      { name: "Launch angle", value: sided(result.launchDeg, "upward", "downward", "level"), small: "the flight path against level" },
+      {
+        name: "Speed, measured",
+        value: `${whole(result.speedMps * MPH_PER_MPS)} mph`,
+        small: `${whole(result.speedMps * KMH_PER_MPS)} km/h, from the push of the throw`,
+      },
+    ],
+    notes,
+    reason: null,
+  };
+}
+
+/** One line for the diagnostics console after a simulated throw with angles:
+ *  what the throw was made with, which a real pod could not know. */
+export function truthLine({ hyzerDeg, noseDeg, launchDeg, speedMps }) {
+  return `The simulated throw was made with ${sided(hyzerDeg, "hyzer", "anhyzer", "flat")}, `
+    + `${sided(noseDeg, "nose up", "nose down", "level")}, ${sided(launchDeg, "upward", "downward", "level")} launch, `
+    + `at ${whole(speedMps * MPH_PER_MPS)} mph. The angles above should read within about a degree of that.`;
 }
 
 /** The live card: what can be said while the throw is still being recorded.

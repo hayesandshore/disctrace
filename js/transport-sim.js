@@ -4,6 +4,7 @@
 
 import { HEADER_9, HEADER_12, parseRow } from "./protocol.js";
 import { G, DEFAULT_OFFSET_G } from "./metrics.js";
+import { makeFastThrow } from "./fast-sim.js";
 
 const RPM_PER_RAD_S = 30 / Math.PI;
 const WARN_RAD_S = (1900 * Math.PI) / 180;       // firmware flags the gyro here (316.7 RPM)
@@ -54,6 +55,50 @@ function motion(kind, t) {
     push: 0, wobble: 0, lift: 1, drag: 0, turned: 0,
     impact: after < 0.005 ? 1 : after < 0.015 ? 0.5 : 0,
   };
+}
+
+/** The angles the simulated pod's throws are made with, one set after another:
+ *  hyzer, anhyzer and flat; nose up and down. They are the right answers that
+ *  the page's angle numbers can be held against. */
+export const SIM_ANGLES = [
+  { hyzerDeg: 12, noseDeg: -2, launchDeg: 8 },
+  { hyzerDeg: 0, noseDeg: 1, launchDeg: 5 },
+  { hyzerDeg: -8, noseDeg: 3, launchDeg: 10 },
+  { hyzerDeg: 20, noseDeg: -4, launchDeg: 3 },
+];
+
+// The real sensors' faults, as the angle maths' own tests use them: the gyro's
+// and the IMU accelerometer's ceilings, the pod's resting offsets, step sizes
+// and noise. Speed and spin are the ones the page reads from simulateCapture's
+// throw, so the two recordings of one throw agree.
+const FAST_THROW = {
+  speedMps: 21.7, spinRpm: 1200,
+  gyroClipDps: 2294, imuAccelClipG: 16, quantize: true, noise: 1,
+  highBiasG: [DEFAULT_OFFSET_G.ax, DEFAULT_OFFSET_G.ay, DEFAULT_OFFSET_G.az], gyroBiasDps: [0.6, -5.9, -0.3],
+};
+
+/** The fast recording a pod would hold after a capture: { imu, high, truth }.
+ *  A throw is the nth made-up throw with known angles. A hand spin is a disc
+ *  lying flat that never leaves the table, so the maths finds no throw in it. */
+export function simulateFast(kind, n) {
+  if (kind === "throw") {
+    return makeFastThrow({ ...FAST_THROW, ...SIM_ANGLES[(n - 1) % SIM_ANGLES.length], seed: n });
+  }
+  const noise = noiseSource(n);
+  const imu = { t: [], gx: [], gy: [], gz: [], ax: [], ay: [], az: [] };
+  const high = { t: [], x: [], y: [], z: [] };
+  for (let j = 0; j < 800; j += 1) {
+    imu.t.push(j * 2.5);
+    for (const key of ["gx", "gy", "gz"]) imu[key].push(noise(0.002));
+    imu.ax.push(noise(0.002));
+    imu.ay.push(noise(0.002));
+    imu.az.push(-1 + noise(0.002));
+    high.t.push(j * 2.5);
+    high.x.push(DEFAULT_OFFSET_G.ax + noise(0.05));
+    high.y.push(DEFAULT_OFFSET_G.ay + noise(0.05));
+    high.z.push(DEFAULT_OFFSET_G.az - 1 + noise(0.05));
+  }
+  return { imu, high, truth: null };
 }
 
 /** Builds the CSV rows and READY summary a pod would hold after a capture. */
@@ -111,7 +156,9 @@ export class SimPod {
    *  the unsaved warning; "2.2" for the Wi-Fi firmware with live rows (the
    *  1.0 capture, INFO and BENCH, the unsaved warning, nothing pushed: a
    *  waiting line is the answer to the next STATUS; ARM LIVE and peek());
-   *  or "2.3" for the same with vitals(): battery and signal strength.
+   *  "2.3" for the same with vitals(): battery and signal strength; or "2.5",
+   *  which no pod runs yet, for the same with ARM FAST and fast(): the fast
+   *  recording that the angle maths needs.
    *  speed: how many times faster than real time it runs. */
   constructor({ firmware = "1.1", speed = 1, trueRadiusMm = 31 } = {}) {
     this.kind = "sim";
@@ -136,6 +183,9 @@ export class SimPod {
     this.captures = 0;
     this.arms = 0;             // goes up with every arm: the capture number a peek reports
     this.live = false;         // armed with ARM LIVE: it answers while it records
+    this.keepFast = false;     // armed with FAST: it keeps the fast recording too
+    this.fastHeld = null;      // the fast recording of the capture it holds: { imu, high }
+    this.fastTruth = null;     // the true angles of that throw, which a real pod could not know
     this.taking = [];          // the capture being recorded, as CSV rows
     this.startedAt = 0;        // when its trigger was, on this computer's clock
     this.parsed = null;        // the same rows as numbers, once a peek has asked for them
@@ -154,12 +204,17 @@ export class SimPod {
 
   /** The Wi-Fi firmware with live rows. */
   get wifi() {
-    return this.firmware === "2.2" || this.firmware === "2.3";
+    return this.firmware === "2.2" || this.firmware === "2.3" || this.firmware === "2.5";
   }
 
   /** Reports its battery level and how strongly it hears the phone. */
   get hasVitals() {
-    return this.firmware === "2.3";
+    return this.firmware === "2.3" || this.firmware === "2.5";
+  }
+
+  /** Can be armed with FAST, and then keeps the fast recording for the angle maths. */
+  get hasFast() {
+    return this.firmware === "2.5";
   }
 
   /** Sends lines without being asked, as Bluetooth firmware after the handoff ZIP does. */
@@ -224,6 +279,7 @@ export class SimPod {
       trueRadiusMm: this.trueRadiusMm,
       seed: this.captures,
     });
+    const fast = this.keepFast ? simulateFast(kind, this.captures) : null;
     this.state = "RECORDING";
     this.taking = capture.rows;
     this.parsed = null;
@@ -231,6 +287,8 @@ export class SimPod {
     this.finished = this.sleep(this.modern ? 10000 : 5000).then(() => {
       this.rows = capture.rows;
       this.summary = capture.summary;
+      this.fastHeld = fast && { imu: fast.imu, high: fast.high };
+      this.fastTruth = fast?.truth ?? null;
       this.dumped = false;
       this.confirm = false;
       this.state = "READY";
@@ -313,6 +371,17 @@ export class SimPod {
     return { batV: Math.round((3.5 + 0.007 * this.batteryPct) * 100) / 100, batPct: this.batteryPct, rssi };
   }
 
+  /** The fast recording of the capture the pod holds: { imu, high }, each a
+   *  set of equal-length lists, with times in ms, turning in rad/s and
+   *  acceleration in g. Only after a capture armed with FAST. How a real pod
+   *  will hand this over is not decided: this is the page's side of it. */
+  async fast() {
+    if (!this.connected) throw new Error("Not connected.");
+    if (!this.hasFast) throw new Error("This pod's firmware cannot make a fast recording.");
+    if (this.state !== "READY" || !this.fastHeld) throw new Error("The pod holds no fast recording.");
+    return this.fastHeld;
+  }
+
   refusal() {
     const commands = this.answersInfo ? "ARM STATUS DUMP CANCEL INFO BENCH" : "ARM STATUS DUMP CANCEL";
     return `State ${this.state}. Commands: ${commands}`;
@@ -323,7 +392,9 @@ export class SimPod {
       this.queued.push(command);   // the real pod reads no commands while recording, unless armed with ARM LIVE
       return;
     }
-    if ((command === "ARM" || (this.wifi && command === "ARM LIVE")) && this.state !== "RECORDING") {
+    const arming = command === "ARM" || (this.wifi && command === "ARM LIVE")
+      || (this.hasFast && (command === "ARM FAST" || command === "ARM LIVE FAST"));
+    if (arming && this.state !== "RECORDING") {
       if (this.warns && this.state === "READY" && !(this.dumped || this.confirm)) {
         this.confirm = true;
         this.emit("UNSAVED capture not dumped. Send ARM again to discard.");
@@ -333,7 +404,10 @@ export class SimPod {
       this.rows = [];
       this.taking = [];
       this.parsed = null;
-      this.live = command === "ARM LIVE";
+      this.live = command.startsWith("ARM LIVE");
+      this.keepFast = command.endsWith(" FAST");
+      this.fastHeld = null;
+      this.fastTruth = null;
       this.arms += 1;
       this.state = "ARMED";
       this.emit("ARMED");
@@ -353,6 +427,7 @@ export class SimPod {
     } else if (command === "INFO" && this.answersInfo) {
       this.emit(this.wifi
         ? `DGT-1 fw=${this.firmware}.0 target_hz=100 window_s=5 pre=30 cols=9 live=1${this.hasVitals ? " vitals=1" : ""}`
+          + (this.hasFast ? " fast=1" : "")
         : "DGT-1 fw=1.1 target_hz=100 window_s=10 pre=30 cols=12");
     } else if (command === "BENCH" && this.answersInfo && this.state !== "ARMED" && this.state !== "RECORDING") {
       await this.sleep(1000);

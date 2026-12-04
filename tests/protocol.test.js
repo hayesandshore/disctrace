@@ -91,7 +91,7 @@ test("classify reads the pod state out of a refusal", () => {
 
 test("classify parses INFO", () => {
   assert.deepEqual(classify("DGT-1 fw=1.1 target_hz=100 window_s=10 pre=30 cols=12"),
-    { type: "info", info: { fw: "1.1", targetHz: 100, windowS: 10, pre: 30, cols: 12, live: false, vitals: false } });
+    { type: "info", info: { fw: "1.1", targetHz: 100, windowS: 10, pre: 30, cols: 12, live: false, vitals: false, fast: false } });
 });
 
 test("classify parses BENCH", () => {
