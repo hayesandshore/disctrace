@@ -1,12 +1,15 @@
-# DGT-1 Wi-Fi firmware: 2.1.0, 2.2.0 with live numbers, 2.3.0 with battery and finder
+# DGT-1 Wi-Fi firmware: 2.1.0, 2.2.0 with live numbers, 2.3.0 with battery and finder, 2.4.0 with a trigger that needs spin
 
 | Version | What it is | When |
 | --- | --- | --- |
 | `firmware_2.1.0/code.py` | Wi-Fi, with USB as a backup. | The one to use. |
 | `firmware_2.2.0/code.py` | 2.1.0 plus live numbers during the throw. A test. | To try live numbers. See "Live numbers" below. |
 | `firmware_2.3.0/code.py` | 2.2.0 plus the battery level and a signal meter for finding the disc. A test. | To try those. See "Battery level and Find the disc" below. |
+| `firmware_2.4.0/code.py` | 2.3.0 with a new trigger: spin that lasts starts a recording, one knock does not. A test. | To stop knocks setting the pod off early. See "The trigger" below. |
 
-**Firmware 2.2.0 and 2.3.0 have not run on the board yet.** All three versions were tested off-device: in the simulator (90 checks for 2.1.0, 112 for 2.2.0, 129 for 2.3.0), and with the real page driving the firmware on a computer over real network connections. The USB link was tested against stand-ins only, on both sides.
+**Firmware 2.2.0, 2.3.0 and 2.4.0 have not run on the board yet.** All four versions were tested off-device: in the simulator (99 checks for 2.1.0, 121 for 2.2.0, 138 for 2.3.0, 154 for 2.4.0), and with the real page driving the firmware on a computer over real network connections. The USB link was tested against stand-ins only, on both sides.
+
+Each version adds to the one before, so 2.4.0 is three untried steps from the 2.1.0 on the board. If it misbehaves, step back one version at a time to find which step did it.
 
 ## What it does
 
@@ -14,7 +17,7 @@ The pod makes its own Wi-Fi network, **DGT-1**, and serves the DiscTrace page on
 
 The same commands also work over a USB cable, as a backup: see "If Wi-Fi does not work: USB" below.
 
-The trigger, the capture and the CSV are the same as 1.0.2: nine columns, five seconds past the trigger. Wiring and libraries are unchanged.
+The capture and the CSV are the same as 1.0.2: nine columns, five seconds past the trigger. Up to 2.3.0 the trigger is the same too. Wiring and libraries are unchanged.
 
 ## Install
 
@@ -106,6 +109,31 @@ If the second line reads `No battery gauge at 0x36. I2C devices found: ...` inst
 
 **If it misbehaves.** Copy the 2.2.0 or 2.1.0 `code.py` onto CIRCUITPY; the `www` folder can stay. The page hides the battery line and the Find button for a pod that does not report them.
 
+## The trigger (firmware 2.4.0, a test)
+
+**What was wrong.** Up to 2.3.0, any one reading over 3 g or 90 RPM starts the recording. In the field tests of 27 and 29 Nov 2026 a knock with no spin did that in 4 of 14 recordings, from 1.8 s to more than 5 s before the throw. The five seconds then ran out early: throw 9 was lost and throws 12 and 16 lost their landings.
+
+**What 2.4.0 does.** A recording starts when the gyro has read 75 RPM or more about the disc's axis for a tenth of a second without a break. Acceleration plays no part. The recording keeps the 0.6 s before that moment, up from 0.3 s, because the trigger now falls at about the release instead of at the start of the pull. `INFO` says `pre=60`, and a whole capture is about 562 rows.
+
+**How it was checked.** All 14 field recordings were played back through the firmware file's sensors in the simulator (`tests/test_trigger.py`):
+
+- Every knock was ignored, including the 7.6 g one that set off throw 12.
+- All 13 throws started a recording, between 0.19 s before the release and 0.07 s after it. That includes the two putts, at 102 and 150 RPM.
+- Earlier than 0.3 s before a release, nothing in the recordings reads over 72 RPM.
+- Throw 9's recording, a knock and a long hold with the throw after its end, started nothing.
+- The page read the same type, spin and time in the air from what 2.4.0 recorded as from the originals.
+
+**What that check cannot show.** The field recordings only begin where the old trigger fired. They hold four knocks and thirteen wind-ups, not an hour of the disc being carried, handled and dropped while armed.
+
+**What to watch on the board.**
+
+- Arm, then knock and shake the pod without spinning it. It should stay **Armed**.
+- Throw. The throw page should show no "set the pod off early" line, and the release should be within about 0.2 s of zero on the charts.
+- Arm, then spin the disc in your hands. More than a tenth of a second at 75 RPM or faster starts a recording: that is expected, and the page then says **None found**.
+- A very soft putt, spinning under 75 RPM, starts nothing. The softest recorded so far spun at 102 RPM from 13 ft.
+
+**If it misbehaves.** Copy the 2.3.0 `code.py` onto CIRCUITPY; the `www` folder can stay.
+
 ## The address
 
 **On the board as it is set up today the address is `http://192.168.4.1:8080`.** Its `settings.toml` turns on CircuitPython's own web tool on port 80, so the page uses port 8080.
@@ -167,10 +195,11 @@ From the `firmware` folder, with Python 3 and nothing else installed:
     python3 tests/run_tests.py firmware_2.1.0/code.py
     python3 tests/run_tests.py firmware_2.2.0/code.py
     python3 tests/run_tests.py firmware_2.3.0/code.py
+    python3 tests/run_tests.py firmware_2.4.0/code.py
 
 To build the package (`code.py`, the page files and this note) from the repository:
 
-    python3 package_wifi.py           the newest Wi-Fi firmware, 2.3.0
+    python3 package_wifi.py           the newest Wi-Fi firmware, 2.4.0
     python3 package_wifi.py 2.1.0     firmware 2.1.0 with the current page
 
 To try the page against the firmware without the board, run the firmware on your computer and open <http://localhost:8080/?link=wifi>. The sensors are simulated: the disc is "thrown" three seconds after each Arm.
@@ -180,6 +209,10 @@ To try the page against the firmware without the board, run the firmware on your
 To have it play a saved capture through the sensors instead, so the page sees a real throw as it happens:
 
     python3 tests/local_pod.py --throw ../tests/fixtures/field-2026-11-27/throw-5.csv
+
+To save what a firmware file records from the field recordings, as the page's tests use for 2.4.0:
+
+    python3 tests/replay_field.py firmware_2.4.0/code.py ../tests/fixtures/fw24-replay 4 11 14 18
 
 To try **Find the disc**, have the stand-in radio report a signal that rises and falls, as on a walk to the disc and away again (forty seconds there and back):
 

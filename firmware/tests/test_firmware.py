@@ -14,6 +14,13 @@ from sim import G, STILL, World
 FIRMWARE = Path(os.environ.get(
     "DGT1_FIRMWARE", Path(__file__).resolve().parent.parent / "firmware" / "code.py"))
 
+# What the firmware under test keeps from before the trigger, and how long a
+# spin has to last before a recording starts (no time at all, before 2.4).
+SOURCE = FIRMWARE.read_text()
+PRE_ROWS = int(re.search(r"^PRE = (\d+)", SOURCE, re.M).group(1))
+HOLD = re.search(r"^TRIGGER_HOLD_NS = ([\d_]+)", SOURCE, re.M)
+HOLD_S = int(HOLD.group(1).replace("_", "")) / 1e9 if HOLD else 0.0
+
 HEADER = ("t_ms,ax_g,ay_g,az_g,gx_rad_s,gy_rad_s,gz_rad_s,z_rpm,z_near_limit,"
           "imu_ax_g,imu_ay_g,imu_az_g")
 UNSAVED = "UNSAVED capture not dumped. Send ARM again to discard."
@@ -158,10 +165,11 @@ def test_recording_runs_ten_seconds_past_the_trigger():
     assert 9990 <= float(rows[-1][0]) <= 10020
 
 
-def test_capture_keeps_300_ms_before_the_trigger():
+def test_capture_keeps_the_rows_from_before_the_trigger():
+    # 0.3 s of them up to firmware 2.3, 0.6 s from 2.4.
     _, rows, _ = dump(hand_spin([(12.5, b"DUMP\n")]))
     times = [float(row[0]) for row in rows]
-    assert -305 <= times[0] <= -290
+    assert -10 * PRE_ROWS - 5 <= times[0] <= -10 * PRE_ROWS + 10
     assert 0.0 in times
 
 

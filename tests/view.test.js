@@ -611,3 +611,72 @@ test("the finder's console line says when the pod never answered, and when it ga
   assert.equal(findSummary({ answers: 12, misses: 0, weakest: null, strongest: null }),
     "Finder: 12 answers, 0 missed. The pod gave no signal strength.");
 });
+
+// Putts ------------------------------------------------------------------------------------
+// flight.js marks a putt or other gentle throw with `gentle`. Its spin is the
+// gyro's own reading and it has no distance or speed.
+
+const putt = {
+  found: true, gentle: true, complete: true, releaseS: 0.17, landS: 0.9, flightS: 0.73, spinSign: 1,
+  spinReleaseRpm: 149.6, spinLandRpm: 148.3, radius: null, liftG: -0.13, inverted: false, type: "backhand",
+  dragIntegral: null, distanceM: null, releaseSpeedMps: null, speedMps: [null, null, null], speedToS: null,
+  spinRpm: [null, 149.2, 148.9],
+  wobble: { releaseDps: 105, releaseDeg: 3.3, landDps: 60, settleS: 0.1 },
+  landing: { peakG: 9.8, restS: 1.9, face: "up" },
+};
+
+test("a putt is called a putt, with the way it spun", () => {
+  const type = row(flightStats(putt), "Throw type");
+  assert.equal(type.value, "Putt");
+  assert.equal(type.small, "a gentle throw with backhand spin");
+  assert.equal(row(flightStats({ ...putt, type: "forehand" }), "Throw type").small, "a gentle throw with forehand spin");
+});
+
+test("a putt says its distance and speed are not estimated, and why", () => {
+  const stats = flightStats(putt);
+  for (const name of ["Estimated distance", "Speed at release"]) {
+    assert.equal(row(stats, name).value, "Not estimated");
+    assert.match(row(stats, name).small, /too gentle for the air-drag method/);
+  }
+});
+
+test("a putt's spin is credited to the gyro, and its time runs to the first knock", () => {
+  const stats = flightStats(putt);
+  assert.equal(row(stats, "Spin at release").value, "150 RPM");
+  assert.equal(row(stats, "Spin at release").small, "148 RPM at the first knock, read by the gyro");
+  assert.equal(row(stats, "Time in air").value, "0.73 s");
+  assert.equal(row(stats, "Time in air").small, "release to the first knock");
+});
+
+test("a putt keeps the same rows on the throw page as any throw", () => {
+  assert.deepEqual(flightStats(putt).map((stat) => stat.name),
+    ["Throw type", "Estimated distance", "Speed at release", "Spin at release", "Time in air", "Wobble at release", "Landing"]);
+});
+
+test("a putt in the saved-throws list is one word", () => {
+  assert.equal(historyLine(putt), "Putt");
+});
+
+test("the live card calls a putt a putt and does not promise a speed or distance", () => {
+  const stats = liveStats({ pod: "RECORDING", flight: putt });
+  assert.equal(stats.title, "Landed");
+  assert.deepEqual(values(stats), {
+    "Throw type": "Putt", "Spin at release": "150 RPM", "Speed at release": "Not estimated",
+    "Time in air": "0.73 s", Distance: "Not estimated",
+  });
+  assert.match(stats.note, /putt is too gentle/);
+  assert.doesNotMatch(stats.note, /estimates from air drag/);
+});
+
+test("the live charts draw a putt's spin and leave its speed line empty", () => {
+  const charts = liveCharts({ rows: [{ t: 100 }, { t: 200 }, { t: 300 }], flight: putt });
+  assert.deepEqual(charts.spin.values, [149.2, 148.9]);
+  assert.deepEqual(charts.speed.values, [null, null]);
+});
+
+test("the measured-distance box on a putt says there is no estimate to check", () => {
+  assert.match(measuredNote({ estimateM: null, measuredFt: null, gentle: true }), /putt has no distance estimate/);
+  assert.match(measuredNote({ estimateM: null, measuredFt: 18, gentle: true }), /putt has no distance estimate/);
+  // A full throw keeps its wording.
+  assert.match(measuredNote({ estimateM: 38.4, measuredFt: null, gentle: false }), /check the estimate/);
+});

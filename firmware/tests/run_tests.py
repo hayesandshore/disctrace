@@ -5,13 +5,15 @@
     python3 tests/run_tests.py firmware_2.1.0/code.py
     python3 tests/run_tests.py firmware_2.2.0/code.py
     python3 tests/run_tests.py firmware_2.3.0/code.py
+    python3 tests/run_tests.py firmware_2.4.0/code.py
 
 Tests that do not apply to the file under test are reported as "not
 applicable": features only firmware 1.1 has, when the file is a 1.0 firmware
 or the Wi-Fi firmware (which keeps the 1.0 capture); what only a Bluetooth
 link does, when the file is the Wi-Fi firmware; the Wi-Fi tests, when the
 file is a Bluetooth firmware; the live tests, when the file is a Wi-Fi
-firmware older than 2.2; and the vitals tests, when it is older than 2.3.
+firmware older than 2.2; the vitals tests, when it is older than 2.3; and the
+tests of the trigger that needs lasting spin, when it is older than 2.4.
 """
 import importlib
 import os
@@ -20,6 +22,7 @@ import traceback
 
 MODULES = ("test_firmware", "test_fixtures", "test_hardening")
 WIFI_MODULE = "test_wifi"
+TRIGGER_MODULE = "test_trigger"     # a recording starts on spin that lasts: firmware 2.4 and later
 # What only a Bluetooth link does: advertising, 20-byte packets, commands split
 # across writes, and lines pushed without being asked. Over Wi-Fi nothing is
 # pushed: a waiting line is the answer to the next STATUS. test_wifi.py has the
@@ -121,6 +124,13 @@ ONLY_VITALS = {
 }
 
 
+# One reading over 3 g starts a recording: firmware before 2.4. From 2.4 it
+# takes spin that lasts, and test_trigger.py has the tests.
+ONLY_KNOCK_TRIGGER = {
+    "test_acceleration_over_3_g_triggers_a_capture",
+}
+
+
 def main(firmware):
     tests_dir = os.path.dirname(os.path.abspath(__file__))
     os.environ["DGT1_FIRMWARE"] = os.path.abspath(firmware)    # read by test_firmware.py at import
@@ -131,15 +141,21 @@ def main(firmware):
     is_1_1 = "imu_ax_g" in source          # the twelve-column, ten-second capture
     is_live = "/api/peek" in source        # answers with the rows so far while recording
     has_vitals = "/api/vitals" in source   # reports battery level and signal strength
+    needs_spin = "TRIGGER_HOLD_NS" in source   # one knock no longer starts a recording
     passed, skipped, failed = [], [], []
-    for module_name in MODULES + ((WIFI_MODULE,) if is_wifi else ()):
+    for module_name in MODULES + ((WIFI_MODULE,) if is_wifi else ()) + ((TRIGGER_MODULE,) if needs_spin else ()):
         module = importlib.import_module(module_name)
         for name in sorted(vars(module)):
             test = getattr(module, name)
             if not name.startswith("test_") or getattr(test, "__module__", None) != module_name:
                 continue
-            if ((name in ONLY_IN_1_1 and not is_1_1) or (name in ONLY_BLUETOOTH and is_wifi)
-                    or (name in ONLY_LIVE and not is_live) or (name in ONLY_VITALS and not has_vitals)):
+            # The first two lists name tests in the modules every firmware
+            # shares. test_wifi.py has its own tests under some of the same
+            # names, and those do apply to a Wi-Fi firmware.
+            shared = module_name in MODULES
+            if ((shared and name in ONLY_IN_1_1 and not is_1_1) or (shared and name in ONLY_BLUETOOTH and is_wifi)
+                    or (name in ONLY_LIVE and not is_live) or (name in ONLY_VITALS and not has_vitals)
+                    or (name in ONLY_KNOCK_TRIGGER and needs_spin)):
                 skipped.append(name)
                 continue
             try:

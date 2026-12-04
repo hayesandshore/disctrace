@@ -189,6 +189,14 @@ const TYPE = {
   overhand: { value: "Overhead", small: "the disc flew upside down" },
 };
 
+// A putt or other gentle throw, as flight.js marks it: too soft a push for the
+// full-throw rule, and too slow for the air-drag method to give a speed.
+const PUTT = "Putt";
+const NOT_ESTIMATED = { value: "Not estimated", small: "a putt is too gentle for the air-drag method" };
+const typeOf = (flight) => (flight.gentle
+  ? { value: PUTT, small: `a gentle throw with ${flight.type} spin` }
+  : TYPE[flight.type]);
+
 const FACE = { up: "right side up", down: "upside down", edge: "on its edge" };
 
 // Wobble as the tilt it amounts to, and how long it lasted.
@@ -220,7 +228,9 @@ export function flightStats(flight) {
   }
   const cutShort = "the recording ended before the landing";
   let distance;
-  if (flight.distanceM === null) {
+  if (flight.gentle) {
+    distance = NOT_ESTIMATED;
+  } else if (flight.distanceM === null) {
     distance = { value: "Too short to estimate", small: "the flight was under a second" };
   } else {
     const feet = `${whole(flight.distanceM * FEET_PER_M)} ft`;
@@ -228,18 +238,23 @@ export function flightStats(flight) {
       ? { value: feet, small: `${whole(flight.distanceM)} m through the air, from air drag` }
       : { value: `At least ${feet}`, small: cutShort };
   }
-  const speed = flight.releaseSpeedMps === null
-    ? { value: "Too short to estimate", small: "the flight was under a second" }
-    : {
-      value: `${whole(flight.releaseSpeedMps * MPH_PER_MPS)} mph`,
-      small: `${whole(flight.releaseSpeedMps * KMH_PER_MPS)} km/h, estimated from air drag`,
-    };
-  // The gyro stops at 317 RPM. This figure comes from the high-g sensor, which does not.
+  let speed = NOT_ESTIMATED;
+  if (!flight.gentle) {
+    speed = flight.releaseSpeedMps === null
+      ? { value: "Too short to estimate", small: "the flight was under a second" }
+      : {
+        value: `${whole(flight.releaseSpeedMps * MPH_PER_MPS)} mph`,
+        small: `${whole(flight.releaseSpeedMps * KMH_PER_MPS)} km/h, estimated from air drag`,
+      };
+  }
+  // The gyro stops at 317 RPM. A full throw's figure comes from the high-g
+  // sensor, which does not. A putt never gets that fast, so the gyro reads it.
   let spinNote = flight.spinLandRpm === null ? "from the high-g sensor" : `${whole(flight.spinLandRpm)} RPM at landing`;
-  if (flight.spinReleaseRpm > GYRO_LIMIT_RPM) spinNote += ", no gyro limit";
+  if (flight.gentle) spinNote = `${whole(flight.spinLandRpm)} RPM at the first knock, read by the gyro`;
+  else if (flight.spinReleaseRpm > GYRO_LIMIT_RPM) spinNote += ", no gyro limit";
   const seconds = `${flight.flightS.toFixed(2)} s`;
   return [
-    { name: "Throw type", ...TYPE[flight.type] },
+    { name: "Throw type", ...typeOf(flight) },
     { name: "Estimated distance", ...distance },
     { name: "Speed at release", ...speed },
     {
@@ -248,7 +263,7 @@ export function flightStats(flight) {
       small: spinNote,
     },
     flight.complete
-      ? { name: "Time in air", value: seconds, small: "release to landing" }
+      ? { name: "Time in air", value: seconds, small: flight.gentle ? "release to the first knock" : "release to landing" }
       : { name: "Time in air", value: `Over ${seconds}`, small: cutShort },
     wobbleStat(flight),
     ...(flight.landing ? [landingStat(flight.landing)] : []),
@@ -269,7 +284,8 @@ export function liveStats({ pod, flight }) {
     return { title: "Recording ended", note: "No throw was found in the live rows.", rows: [] };
   }
   const recording = pod === "RECORDING";
-  const pending = recording ? "Working it out" : "Too short to estimate";
+  let pending = recording ? "Working it out" : "Too short to estimate";
+  if (flight.gentle) pending = NOT_ESTIMATED.value;
   let time = `${flight.flightS.toFixed(2)} s`;
   let distance = flight.distanceM === null ? pending : `${whole(flight.distanceM * FEET_PER_M)} ft`;
   if (!flight.complete) {
@@ -278,9 +294,11 @@ export function liveStats({ pod, flight }) {
   }
   return {
     title: flight.complete ? "Landed" : recording ? "In the air" : "Recording ended in flight",
-    note: "Speed and distance are estimates from air drag, from the rows so far. The charts start at the release.",
+    note: flight.gentle
+      ? "A putt is too gentle for the air-drag method, so it has no speed or distance. The charts start at the release."
+      : "Speed and distance are estimates from air drag, from the rows so far. The charts start at the release.",
     rows: [
-      { name: "Throw type", value: TYPE[flight.type].value },
+      { name: "Throw type", value: typeOf(flight).value },
       { name: "Spin at release", value: flight.spinReleaseRpm === null ? "Not read" : `${whole(flight.spinReleaseRpm)} RPM` },
       {
         name: "Speed at release",
@@ -395,7 +413,8 @@ export function findView({ reading, misses, answered }) {
 }
 
 /** What the throw page says beside the measured-distance box. */
-export function measuredNote({ estimateM, measuredFt }) {
+export function measuredNote({ estimateM, measuredFt, gentle = false }) {
+  if (gentle) return "A putt has no distance estimate to check, so a distance typed here is only kept with the throw.";
   if (measuredFt === null || measuredFt === undefined) return "Type the tape or GPS distance to check the estimate and tune it.";
   if (estimateM === null) return "";
   const gap = Math.round(estimateM * FEET_PER_M - measuredFt);
@@ -414,7 +433,7 @@ export function tuningNote({ measured, tuned }) {
 /** One line for a throw in the saved-throws list. */
 export function historyLine(flight) {
   if (!flight.found) return "No throw found";
-  const parts = [TYPE[flight.type].value];
+  const parts = [typeOf(flight).value];
   if (flight.distanceM !== null) {
     const feet = `${whole(flight.distanceM * FEET_PER_M)} ft`;
     parts.push(flight.complete ? feet : `at least ${feet}`);

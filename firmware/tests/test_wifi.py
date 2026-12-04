@@ -10,7 +10,7 @@ the same commands on the USB serial port as a backup for Wi-Fi.
 import re
 import struct
 
-from test_firmware import FIRMWARE, dump, hand_spin, lines_after, ready_fields, run, spin
+from test_firmware import FIRMWARE, HOLD_S, PRE_ROWS, dump, hand_spin, lines_after, ready_fields, run, spin
 
 # The tests run against whichever Wi-Fi firmware file is named, so its own
 # version number is what its replies must carry.
@@ -26,6 +26,11 @@ PAGE = {
 # Not a real password: it only has to be long enough for WPA2.
 WIFI_PASSWORD = "test-only-pass"
 OWN_WEB_TOOL = {"CIRCUITPY_WIFI_SSID": "bench", "CIRCUITPY_WEB_API_PASSWORD": "test-only"}
+
+
+# Rows in a whole capture: those kept from before the trigger, five seconds
+# after it at 100 a second, and a row or two at the ends.
+WHOLE = range(PRE_ROWS + 499, PRE_ROWS + 503)
 
 
 def get(path, at=0.5):
@@ -144,7 +149,7 @@ def test_request_that_never_ends_is_refused_and_the_pod_carries_on():
 def test_info_reports_version_and_capture_layout():
     line, = run(1.0, [(0.5, b"INFO\n")]).lines
     # Firmware 2.2 adds what it can do after the layout; the layout itself is unchanged.
-    assert line.split(" live=")[0] == "DGT-1 fw=%s target_hz=100 window_s=5 pre=30 cols=9" % VERSION
+    assert line.split(" live=")[0] == "DGT-1 fw=%s target_hz=100 window_s=5 pre=%d cols=9" % (VERSION, PRE_ROWS)
 
 
 def test_unknown_command_lists_the_commands():
@@ -274,7 +279,8 @@ def test_spin_at_the_gyro_limit_blanks_rpm_and_sets_the_flag():
 def test_sensor_error_while_recording_keeps_the_partial_capture():
     world = hand_spin([(5.0, b"STATUS\n"), (5.5, b"DUMP\n")], sensor_fail=lambda t: 4.0 <= t < 4.05, end_s=8.0)
     fields = ready_fields(world)
-    assert fields.get("partial") == "1" and 225 <= int(fields["samples"]) <= 240
+    # The rows from before the trigger, and those from the spin's start at 2.0 s to the fault at 4.0 s.
+    assert fields.get("partial") == "1" and abs(int(fields["samples"]) - (PRE_ROWS + round(100 * (2.0 - HOLD_S)))) <= 8
     _, rows, ended = dump(world)
     assert ended and len(rows) == int(fields["samples"])
 
@@ -492,7 +498,8 @@ def test_peek_while_armed_has_no_rows():
 def test_live_rows_are_answered_while_the_recording_is_still_running():
     got = peeked(live_spin(http=[peek(3.0)], end_s=9.0))
     assert got["state"] == "RECORDING" and 3.0 <= got["answered"] < 3.1
-    assert 125 <= got["held"] <= 135          # 0.3 s kept from before the trigger at 2.0 s, and 1.0 s since
+    # The rows kept from before the trigger, and those since. The spin starts at 2.0 s.
+    assert abs(got["held"] - (PRE_ROWS + round(100 * (1.0 - HOLD_S)))) <= 5
     assert got["first"] == 0 and got["rows"]
 
 
@@ -564,7 +571,7 @@ def test_download_and_arm_are_refused_during_a_live_recording():
     refused = "State RECORDING. " + COMMANDS
     assert lines_after(world, 3.0)[:3] == [refused, refused, refused]
     assert lines_after(world, 12.0)[0].startswith("READY samples=")     # and the throw was recorded whole
-    assert 529 <= int(ready_fields(world)["samples"]) <= 532
+    assert int(ready_fields(world)["samples"]) in WHOLE
 
 
 def test_sampling_stays_on_the_10_ms_grid_while_the_page_peeks():
@@ -572,7 +579,7 @@ def test_sampling_stays_on_the_10_ms_grid_while_the_page_peeks():
     peeks = [peek(1.2 + 0.2 * n, max(0, 20 * (n - 5))) for n in range(32)]
     world = live_spin([(12.0, b"STATUS\n")], http=peeks)
     assert float(ready_fields(world)["max_gap_ms"]) <= 12.0
-    assert 529 <= int(ready_fields(world)["samples"]) <= 532
+    assert int(ready_fields(world)["samples"]) in WHOLE
 
 
 def test_sampling_stays_on_the_grid_while_the_page_peeks_and_asks_status():
@@ -591,7 +598,7 @@ def test_a_slow_network_step_during_a_live_recording_does_not_make_the_next_samp
     answered = [item for item in world.exchanges if b"/api/peek" in item["request"] and 2.0 <= item["answered"] < 7.0]
     assert len(answered) >= 24                                  # the page is still served through the recording
     assert float(ready_fields(world)["max_gap_ms"]) <= 12.0
-    assert 529 <= int(ready_fields(world)["samples"]) <= 532
+    assert int(ready_fields(world)["samples"]) in WHOLE
 
 
 def test_usb_command_during_a_live_recording_still_waits_for_the_end():
@@ -605,7 +612,7 @@ def test_wifi_fault_during_a_live_recording_keeps_the_throw():
                 http=[peek(2.9), peek(3.5)], accept_error=lambda t: 3.0 <= t < 3.1)
     assert world.reloads == 0 and "accept failed" in world.console
     ready = next(line for line in world.usb_lines if line.startswith("READY "))
-    assert 529 <= int(dict(part.split("=") for part in ready.split()[1:])["samples"]) <= 532
+    assert int(dict(part.split("=") for part in ready.split()[1:])["samples"]) in WHOLE
 
 
 def test_peek_sent_as_a_post_is_refused():
@@ -688,7 +695,7 @@ def test_a_board_with_the_older_gauge_is_named_and_not_read():
 
 def test_a_board_with_no_battery_gauge_still_records_a_throw():
     world = hand_spin([(12.0, b"STATUS\n")], gauge=None, http=[vitals(0.5), vitals(8.0)])
-    assert 529 <= int(ready_fields(world)["samples"]) <= 532 and world.reloads == 0
+    assert int(ready_fields(world)["samples"]) in WHOLE and world.reloads == 0
 
 
 def test_a_failed_gauge_read_leaves_the_battery_out_and_the_next_one_brings_it_back():
@@ -715,14 +722,14 @@ def test_the_gauge_is_never_read_while_the_pod_is_armed_or_recording():
     assert gauge_reads_between(world, 1.0, 7.0) == []
     assert vital_signs(world, 5)["bat_pct"] == "71.4"                       # mid-recording: the reading from before the arm
     assert vital_signs(world, -1)["bat_pct"] == "55.0"                      # read afresh once the recording is over
-    assert 529 <= int(ready_fields(world)["samples"]) <= 532
+    assert int(ready_fields(world)["samples"]) in WHOLE
 
 
 def test_sampling_stays_on_the_10_ms_grid_while_the_finder_asks_three_times_a_second():
     asks = [vitals(0.8 + n / 3) for n in range(24)]
     world = live_spin([(12.0, b"STATUS\n")], http=asks)
     assert float(ready_fields(world)["max_gap_ms"]) <= 12.0
-    assert 529 <= int(ready_fields(world)["samples"]) <= 532
+    assert int(ready_fields(world)["samples"]) in WHOLE
 
 
 def test_the_bus_is_left_unlocked_after_every_gauge_read():
