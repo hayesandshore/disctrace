@@ -16,7 +16,7 @@ In a terminal, from this folder:
 
     python3 -m http.server 8000
 
-On Windows use `py -m http.server 8000`. Then open <http://localhost:8000> in Chrome. Press **Use simulated pod** to try every screen without the disc. The simulated pod stands in for the Wi-Fi firmware 2.2 unless another is picked under **Pod tools**.
+On Windows use `py -m http.server 8000`. Then open <http://localhost:8000> in Chrome. Press **Use simulated pod** to try every screen without the disc. The simulated pod stands in for a Wi-Fi firmware 2.5, which is not written yet: 2.3 plus the fast recording that angles need. Another can be picked under **Pod tools**.
 
 ## Put it online
 
@@ -100,6 +100,20 @@ What was checked, and what was not:
 
 **Use simulated pod** has the battery line and the finder, with a **Simulated distance to the disc** slider in Pod tools.
 
+## Angles: hyzer, nose and launch (a test, simulated pod only)
+
+No pod can do this yet. The angle maths needs a fast recording that reaches back to a moment when the disc was held still, and no firmware makes one. The page's side is built so it can be tried, and so the firmware has something to plug into.
+
+- **The switch.** "Angles: hyzer, nose and launch (test)" sits under the live switch, off by default. It only shows for a pod whose `INFO` ends in `fast=1`, which today is the simulated pod on its 2.5 setting.
+- **Arming.** With the switch on, Arm sends `ARM FAST` (`ARM LIVE FAST` with live numbers on too). The panel then says to hold the disc still for a moment and throw within about five seconds.
+- **After the throw.** The page downloads the capture as usual, then asks the pod for the fast recording and saves it with the throw. If that fails the throw is still saved, and the throw page says why there are no angles.
+- **On the throw page.** "Angles at release (test)": hyzer, nose and launch angle and a measured speed. They are worked out from the saved fast recording each time the throw opens, so a change to the maths or to the sensor distance shows on old throws too. A missing number gets a plain reason: no still moment, no throw, or a recording that ended too soon.
+- **The simulated pod** throws four made-up throws in turn (12° hyzer, flat, 8° anhyzer, 20° hyzer, each with its own nose and launch angle), with the real sensors' faults switched on. After each, the diagnostics console says what the throw was made with. The page's numbers have read within a degree of that.
+
+What this does not show: how accurate a real pod will be. The simulated throw has no real hand or release in it. Slow-motion video of real throws is the only check, and nothing about angles goes on disctrace.ca until that exists.
+
+Not built: fast recording in the firmware, the Wi-Fi link's way of fetching it, a calibration step for the sensors' offsets, and an export of the fast recording (it is saved in the browser only, and is not in the exported CSV).
+
 ## The spin estimate
 
 Above about 317 RPM the gyro cannot read spin, so the page estimates it from the high-g accelerometer: a sensor at distance r from the spin axis feels an inward pull of spin² × r. The estimate holds in flight and in a steady spin. It reads high during the throw itself and at landing.
@@ -134,10 +148,12 @@ A recording that ends before the landing shows "At least" and "Over". A recordin
 | --- | --- |
 | `index.html`, `style.css` | The page and its styles. |
 | `js/protocol.js` | The pod's text protocol: splitting lines, reading replies, validating a download. |
-| `js/client.js` | Connect, STATUS, ARM (or ARM LIVE), CANCEL, DUMP, INFO, BENCH, reconnecting. Never sends ARM on its own. |
+| `js/client.js` | Connect, STATUS, ARM (or ARM LIVE, ARM FAST), CANCEL, DUMP, INFO, BENCH, reconnecting. Never sends ARM on its own. |
 | `js/transport-ble.js` | Web Bluetooth link (Nordic UART Service). |
 | `js/transport-wifi.js` | Wi-Fi link to a pod that serves this page (firmware 2.1.0 and later). |
 | `js/live.js` | Live numbers: reads the rows a 2.2.0 pod sends while it records, joins them, keeps asking. |
+| `js/attitude.js`, `js/rotation.js` | The angle maths: hyzer, nose and launch angle and speed at release, from a fast recording. |
+| `js/fast-sim.js` | Made-up throws with known angles, as the two sensors would record them. The maths is tested against them and the simulated pod uses them. |
 | `js/find.js` | Battery and finder: reads the vitals a 2.3.0 pod reports, turns signal strength into closeness, keeps asking. |
 | `js/transport-serial.js` | USB link to the same firmware, through the browser's Web Serial API. |
 | `js/transport-sim.js` | The simulated pod. |

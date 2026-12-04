@@ -11,10 +11,11 @@ import { ThrowStore, newId } from "./store.js";
 import { exportedCsv, parseCapturedText } from "./protocol.js";
 import { analyse, DEFAULT_RADIUS_MM } from "./metrics.js";
 import { analyseFlight, tuneDragConstant, DEFAULT_DRAG_CONSTANT } from "./flight.js";
+import { releaseAngles } from "./attitude.js";
 import { lineChart, chartGroup } from "./chart.js";
 import {
   podView, flightStats, measuredNote, tuningNote, historyLine, triggerNote, liveStats, liveSummary, liveCharts,
-  batteryView, findView, findSummary,
+  batteryView, findView, findSummary, angleStats, truthLine,
 } from "./view.js";
 import { LiveFeed, noteTiming } from "./live.js";
 import { SignalTrack, VitalsFeed, tickEveryMs, vitalsWanted } from "./find.js";
@@ -41,6 +42,7 @@ const USB = !WIFI && SerialTransport.supported && window.isSecureContext;
 const RADIUS_KEY = "disctrace.radiusMm.v2";
 const HANDEDNESS_KEY = "disctrace.handedness";
 const LIVE_KEY = "disctrace.live";
+const ANGLES_KEY = "disctrace.angles";
 const BATTERY_EVERY_MS = 30000;  // how often the pod is asked for its battery level
 const FIND_EVERY_MS = 300;       // and how often for its signal strength, while the finder is open
 const LIVE_CHART_HEIGHT = 132;   // pixels: two of them fit under the live numbers on a phone
@@ -56,10 +58,12 @@ const ui = {
   failure: null,          // why the last download failed
   message: null,          // why the last command failed
   busy: false,
-  simFirmware: "2.3",
+  simFirmware: "2.5",
   radiusMm: loadRadius(),
   handedness: loadHandedness(),
   live: loadLive(),       // the switch: read the rows while the pod records (firmware 2.2)
+  angles: loadAngles(),   // the switch: have the pod keep the fast recording, and show angles from it
+  armedFast: false,       // the pod was last armed with FAST, so the capture it holds has a fast recording
   liveView: null,         // what the live card shows, with its charts, or null when there is none
   liveTiming: { typeAfterS: null, speedAfterS: null },
   liveWatched: false,     // the live rows showed this capture being recorded
@@ -125,6 +129,20 @@ function loadLive() {
 function saveLive(value) {
   try {
     localStorage.setItem(LIVE_KEY, value ? "on" : "off");
+  } catch { /* private browsing: the switch still works for this visit */ }
+}
+
+function loadAngles() {
+  try {
+    return localStorage.getItem(ANGLES_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
+function saveAngles(value) {
+  try {
+    localStorage.setItem(ANGLES_KEY, value ? "on" : "off");
   } catch { /* private browsing: the switch still works for this visit */ }
 }
 
@@ -377,6 +395,7 @@ async function connect(transport) {
   ui.transport = transport;
   ui.confirmDiscard = false;
   ui.failure = null;
+  ui.armedFast = false;
   await run(() => client.connect(transport));
 }
 
@@ -388,11 +407,29 @@ async function arm(confirmed) {
   }
   ui.failure = null;
   const live = ui.live && liveCapable();
+  const fast = ui.angles && fastCapable();
   await run(async () => {
-    let result = await client.arm({ live });
-    if (result === "unsaved" && confirmed) result = await client.arm({ live });   // the user already agreed
+    let result = await client.arm({ live, fast });
+    if (result === "unsaved" && confirmed) result = await client.arm({ live, fast });   // the user already agreed
     ui.confirmDiscard = result === "unsaved";
+    if (result === "armed") ui.armedFast = fast;
   });
+}
+
+// Angles (test) ---------------------------------------------------------------------
+// With the switch on, the pod is armed to keep a fast recording of the throw
+// as well. It is fetched with the throw and saved with it, and the throw page
+// works the angles out from it each time it opens.
+
+/** True when the connected pod can keep a fast recording and this link can fetch it. */
+function fastCapable() {
+  return client.state.link === "connected" && Boolean(client.state.info?.fast) && typeof ui.transport?.fast === "function";
+}
+
+function setAngles(value) {
+  ui.angles = value;
+  saveAngles(value);
+  renderPod();
 }
 
 // Live numbers (firmware 2.2) ------------------------------------------------------
@@ -670,6 +707,16 @@ async function downloadAndSave() {
   renderPod();
   try {
     const capture = await client.download();
+    // The fast recording comes second: the throw is saved without it if it fails.
+    let fast = null;
+    let fastError = null;
+    if (ui.armedFast && fastCapable()) {
+      try {
+        fast = await ui.transport.fast();
+      } catch (error) {
+        fastError = /[.!?]$/.test(error.message) ? error.message : `${error.message}.`;
+      }
+    }
     const record = {
       id: newId(),
       savedAt: new Date().toISOString(),
@@ -681,11 +728,14 @@ async function downloadAndSave() {
       summaryRaw: capture.summary.raw,
       csv: capture.csv,
       incomplete: false,
+      ...(fast ? { fast } : {}),
+      ...(fastError ? { fastError } : {}),
     };
     await store.put(record);      // only a saved throw unlocks the next ARM
     client.markSaved();
     await loadHistory();
     openThrow(record.id, true);
+    if (fast && ui.transport.fastTruth) say("note", truthLine(ui.transport.fastTruth));
     ui.liveView = null;           // the throw page now has the whole throw
     renderLive();
   } catch (error) {
@@ -738,6 +788,7 @@ function renderPod() {
     confirmDiscard: ui.confirmDiscard,
     failure: ui.failure,
     live: feed.running,
+    angles: ui.armedFast,
   });
   const pod = $("#pod");
   pod.className = `pod tone-${view.tone}`;
@@ -776,15 +827,23 @@ function renderPod() {
     }));
   }
   if (buttons.length) parts.push(el("div", { class: "pod-actions" }, ...buttons));
+  // The pod is armed one way or the other, so the switches wait for the next arm.
+  const waiting = state.pod === "ARMED" || state.pod === "RECORDING";
   if (liveCapable()) {
-    // The pod is armed one way or the other, so the switch waits for the next arm.
-    const waiting = state.pod === "ARMED" || state.pod === "RECORDING";
     parts.push(el("label", { class: "live-switch" },
       el("input", {
         type: "checkbox", id: "live-switch", checked: ui.live, disabled: waiting || ui.busy,
         onchange: (event) => setLive(event.target.checked),
       }),
       el("span", { text: "Live numbers during the throw (test)" })));
+  }
+  if (fastCapable()) {
+    parts.push(el("label", { class: "live-switch" },
+      el("input", {
+        type: "checkbox", id: "angles-switch", checked: ui.angles, disabled: waiting || ui.busy,
+        onchange: (event) => setAngles(event.target.checked),
+      }),
+      el("span", { text: "Angles: hyzer, nose and launch (test)" })));
   }
   pod.replaceChildren(...parts);
 
@@ -807,7 +866,7 @@ let toolsKey = "";
 function renderTools() {
   const { state } = client;
   const sim = ui.transport?.kind === "sim";
-  const key = [state.link, state.firmware, state.bench, state.pod, sim, ui.simFirmware, Boolean(state.info?.live), Boolean(state.info?.vitals)].join("|");
+  const key = [state.link, state.firmware, state.bench, state.pod, sim, ui.simFirmware, Boolean(state.info?.live), Boolean(state.info?.vitals), Boolean(state.info?.fast)].join("|");
   if (key === toolsKey) return;
   toolsKey = key;
   const body = $("#tools-body");
@@ -818,6 +877,7 @@ function renderTools() {
       ? `Firmware ${state.info.fw}: ${state.info.cols} columns, ${state.info.windowS} second recording, `
         + `${state.info.targetHz} samples per second.${state.info.live ? " It can send live numbers during a throw." : ""}`
         + (state.info.vitals ? " It reports its battery and signal strength." : "")
+        + (state.info.fast ? " It can keep the fast recording that angles are worked out from." : "")
       : state.firmware === "1.0"
         ? "Firmware 1.0 (it does not answer INFO): nine columns, five second recording."
         : "Checking the firmware.";
@@ -858,6 +918,7 @@ function renderTools() {
   const select = el("select", { id: "sim-firmware", onchange: (event) => {
     ui.simFirmware = event.target.value;
   } },
+  el("option", { value: "2.5", text: "2.5, not written yet: adds angles" }),
   el("option", { value: "2.3", text: "2.3, Wi-Fi: live, battery, finder" }),
   el("option", { value: "1.1", text: "1.1" }),
   el("option", { value: "1.0-drive", text: "1.0, Drive copy" }),
@@ -1103,6 +1164,30 @@ function renderThrow() {
         + "and speed reads low late in a high, floating throw." }));
   }
 
+  // Angles, for a throw that was recorded with the switch on. They are worked
+  // out afresh from the saved fast recording, so a change to the maths or to
+  // the sensor distance shows on old throws too.
+  let anglesBlock = null;
+  if (record.fast || record.fastError) {
+    let reading = null;
+    if (record.fast) {
+      try {
+        reading = releaseAngles(record.fast, { radiusMm: ui.radiusMm });
+      } catch (error) {
+        say("error", `Could not read the angles in this throw's fast recording: ${error.message}`);
+        reading = { ok: false, reason: "unreadable" };
+      }
+    }
+    const view = angleStats({ result: reading, error: record.fastError ?? null });
+    anglesBlock = el("section", { class: "angles", id: "angles" },
+      el("h3", { class: "angles-title", text: view.title }),
+      view.items.length
+        ? el("dl", { class: "stats flight-stats" }, ...view.items.map((item) => stat(item.name, item.value, item.small)))
+        : null,
+      view.reason ? el("p", { class: "note angles-reason", text: view.reason }) : null,
+      ...view.notes.map((text) => el("p", { class: "radius-note", text })));
+  }
+
   // On a real throw the peak of the estimate is the throw itself, not the spin,
   // so the flight's own spin figure above replaces it.
   const stats = el("dl", { class: "stats" },
@@ -1153,7 +1238,7 @@ function renderThrow() {
 
   // replaceChildren would print a missing block as the word "null".
   main.replaceChildren(...[el("div", { class: "throw-head" }, label, actions),
-    el("p", { class: "throw-meta", text: meta }), flightBlock, triggerWarning, flightNote, stats, radius, charts, table]
+    el("p", { class: "throw-meta", text: meta }), flightBlock, triggerWarning, flightNote, anglesBlock, stats, radius, charts, table]
     .filter((part) => part != null));
 
   const { series } = result;

@@ -236,6 +236,10 @@ input.throw-label:hover { border-color: var(--axis); }
 .stats dd small { display: block; font-size: 13px; font-weight: 400; letter-spacing: 0; color: var(--ink-2); }
 
 .flight-stats dd { font-size: 24px; }
+.angles { margin-top: 28px; }
+.angles-title { font-size: 15px; font-weight: 650; }
+.angles .stats { margin-top: 10px; }
+.angles p { margin-top: 10px; max-width: 78ch; }
 .flight-note { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 12px; font-size: 14px; }
 .flight-note input { width: 5.5em; font-variant-numeric: tabular-nums; }
 .radius { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 16px; font-size: 14px; }

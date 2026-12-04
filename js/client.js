@@ -249,9 +249,11 @@ export class PodClient {
   /** Resolves "armed", or "unsaved" when the pod wants ARM repeated to discard
    *  a capture. Call arm() again only after the user has agreed to discard.
    *  live: arm with ARM LIVE, so a pod on firmware 2.2 answers requests for
-   *  the rows so far while it records. Only for a pod whose INFO says live. */
-  async arm({ live = false } = {}) {
-    const kind = await this.request(live ? "ARM LIVE" : "ARM",
+   *  the rows so far while it records. Only for a pod whose INFO says live.
+   *  fast: add FAST, so the pod also keeps the fast recording that the angle
+   *  maths needs. Only for a pod whose INFO says fast. */
+  async arm({ live = false, fast = false } = {}) {
+    const kind = await this.request(`ARM${live ? " LIVE" : ""}${fast ? " FAST" : ""}`,
       (k) => (k.type === "state" && k.state === "ARMED") || k.type === "unsaved" || k.type === "refused");
     if (kind.type === "unsaved") return "unsaved";
     if (kind.type === "refused") throw new Error(`The pod refused to arm (state ${kind.state}).`);
