@@ -20,6 +20,15 @@ seconds after each Arm, so the page sees a real throw as it happens.
 makes the signal strength rise and fall as if you walked to the disc and away
 again, forty seconds for the round trip, to try "Find the disc". --battery,
 --gauge and --rssi set what the stand-in battery gauge and radio report.
+
+    python3 firmware/tests/local_pod.py --angles
+
+"throws" a made-up throw with known angles (12 degrees of hyzer, nose 2 down,
+launched 8 up, 49 mph) 3.7 seconds after each Arm, and gives the sensors the
+FIFOs that a fast recording reads (firmware 2.5 and later). With the page's
+"Angles" switch on, the throw page should show those angles. Needs node.
+--slow-bus makes the 400 kHz sensor bus fail to open, as on a board where it
+cannot be used.
 """
 import argparse
 import bisect
@@ -27,11 +36,16 @@ import math
 import os
 import random
 import runpy
+import json
 import socket
+import subprocess
 import sys
 import time
 import types
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sim import AdxlChip, ImuChip  # noqa: E402 - the sensors' own registers and FIFOs
 
 G = 9.80665
 RADIUS_M = 0.0291           # the high-g sensor's distance from the disc's centre
@@ -95,15 +109,95 @@ class Replay:
         return self.reading()[4:7]
 
 
+class MadeUp:
+    """A made-up throw with known angles, from js/fast-sim.js, on this
+    computer's clock. The disc is held still from each Arm, the table starts
+    1.5 s later, and the disc leaves the hand 3.7 s after Arm. It lands five
+    seconds after that. The sensors' own offsets are the ones measured on the
+    pod. This also stands in for the firmware simulator's World, as far as
+    its two sensor chips ask."""
+    START_S = 1.5
+    FLIES_S = 5.0
+    HIGH_OFFSET_G = (0.434, 0.585, 0.126)
+    GYRO_OFFSET = tuple(math.radians(value) for value in (0.6, -5.9, -0.3))
+    imu_rate_error = 0.015          # each chip's clock is a little off, as real ones are
+    adxl_rate_error = -0.008
+
+    def __init__(self):
+        script = Path(__file__).resolve().parent / "fast_table.mjs"
+        options = {"hyzerDeg": 12, "noseDeg": -2, "launchDeg": 8}
+        self.table = json.loads(subprocess.run(
+            ["node", str(script), json.dumps(options)], check=True, capture_output=True, text=True).stdout)
+        self.release = self.START_S + self.table["truth"]["releaseMs"] / 1000
+        self.last = 0.0
+        self.armed = None
+
+    @property
+    def now(self):
+        return time.monotonic_ns()
+
+    @property
+    def t(self):
+        return time.monotonic()
+
+    def touched(self):
+        """Any sensor activity after a pause means the pod has just been armed."""
+        now = time.monotonic()
+        if now - self.last > 0.5:
+            self.armed = now
+        self.last = now
+
+    def at(self, key, t, offset, unit):
+        if self.armed is None:
+            self.armed = time.monotonic()
+        since = t - self.armed
+        lists = self.table[key]
+        last = len(lists[0]) - 1
+        place = min(max((since - self.START_S) * self.table["hz"], 0.0), float(last))
+        low = min(int(place), last - 1)
+        part = place - low
+        landed = key == "gyro" and since > self.release + self.FLIES_S
+        return tuple(((0.0 if landed else lists[axis][low] * (1 - part) + lists[axis][low + 1] * part)
+                      + offset[axis] + random.gauss(0.0, 0.001)) * unit for axis in range(3))
+
+    def gyro(self, t):
+        return self.at("gyro", t, self.GYRO_OFFSET, 1.0)
+
+    def imu_accel(self, t):
+        return self.at("imu", t, (0.0, 0.0, 0.0), G)
+
+    def high_g(self, t):
+        return self.at("high", t, self.HIGH_OFFSET_G, G)
+
+
 class Bus:
-    """The I2C bus as far as the firmware uses it directly: the battery gauge.
+    """The I2C bus as far as the firmware uses it directly: the battery gauge,
+    and, with a made-up throw, the sensors' own registers for a fast recording.
     gauge is "max17048" (read by the firmware), "lc709203f" (the older chip,
     named but not read) or "none"."""
 
-    def __init__(self, gauge, percent):
+    def __init__(self, gauge, percent, disc=None, frequency=100_000):
         self.gauge = gauge
         self.percent = percent
         self.locked = False
+        self.frequency = frequency
+        self.disc = disc if isinstance(disc, MadeUp) else None
+        self.chips = {0x6A: ImuChip(self.disc), 0x53: AdxlChip(self.disc)} if self.disc else {}
+
+    def faster(self):
+        """The same bus and sensors, opened by the firmware at 400 kHz."""
+        self.frequency = 400_000
+        return self
+
+    def deinit(self):
+        pass
+
+    def writeto(self, address, buffer):
+        if address not in self.chips:
+            raise OSError(19, "No such device")
+        self.disc.touched()
+        data = bytes(buffer)
+        self.chips[address].write(data[0], data[1])
 
     def try_lock(self):
         if self.locked:
@@ -122,7 +216,12 @@ class Bus:
             found.append(0x0B)
         return sorted(found)
 
-    def writeto_then_readfrom(self, address, out, into):
+    def writeto_then_readfrom(self, address, out, into, *, in_start=0, in_end=None):
+        if address in self.chips:
+            self.disc.touched()
+            in_end = len(into) if in_end is None else in_end
+            into[in_start:in_end] = self.chips[address].read(bytes(out)[0], in_end - in_start)
+            return
         if address != 0x36 or self.gauge != "max17048":
             raise OSError(19, "No such device")
         volts = 3.5 + 0.7 * self.percent / 100       # near enough for a stand-in
@@ -179,9 +278,21 @@ class Sock:
         self._real.close()
 
 
-def stand_ins(disc, where, bus, signal):
+def stand_ins(disc, where, bus, signal, slow_bus=False):
     board = types.ModuleType("board")
     board.STEMMA_I2C = lambda: bus
+    board.SCL, board.SDA = "SCL", "SDA"
+
+    # Firmware 2.5 opens the sensors' bus itself, at 400 kHz.
+    busio = types.ModuleType("busio")
+
+    def open_i2c(scl, sda, *, frequency=100_000):
+        if slow_bus:
+            raise ValueError("SCL in use")
+        return bus.faster()
+
+    busio.I2C = open_i2c
+    made_up = disc if isinstance(disc, MadeUp) else None
 
     adxl = types.ModuleType("adafruit_adxl37x")
 
@@ -191,6 +302,9 @@ def stand_ins(disc, where, bus, signal):
 
         @property
         def acceleration(self):
+            if made_up:
+                made_up.touched()
+                return made_up.high_g(time.monotonic())
             if isinstance(disc, Replay):
                 return disc.acceleration()
             rate = disc.rate()
@@ -210,6 +324,9 @@ def stand_ins(disc, where, bus, signal):
 
         @property
         def gyro(self):
+            if made_up:
+                made_up.touched()
+                return made_up.gyro(time.monotonic())
             if isinstance(disc, Replay):
                 return disc.gyro()
             return (0.0, 0.0, disc.rate())
@@ -262,7 +379,7 @@ def stand_ins(disc, where, bus, signal):
     supervisor.reload = reload
 
     return {
-        "board": board, "adafruit_adxl37x": adxl, "adafruit_lsm6ds": lsm, "adafruit_lsm6ds.lsm6ds3trc": lsm3,
+        "board": board, "busio": busio, "adafruit_adxl37x": adxl, "adafruit_lsm6ds": lsm, "adafruit_lsm6ds.lsm6ds3trc": lsm3,
         "wifi": wifi, "socketpool": socketpool, "usb_cdc": usb_cdc, "supervisor": supervisor,
     }
 
@@ -282,14 +399,19 @@ def main():
     parser.add_argument("--rssi", type=int, default=-58, help="signal strength the radio reports, in dBm (default -58)")
     parser.add_argument("--walk", action="store_true",
                         help="signal strength rises and falls, as if walking to the disc and away again")
+    parser.add_argument("--angles", action="store_true",
+                        help="a made-up throw with known angles 3.7 seconds after each Arm, and sensors with FIFOs")
+    parser.add_argument("--slow-bus", action="store_true", help="the 400 kHz sensor bus does not open")
     args = parser.parse_args()
-    disc = Replay(args.throw.resolve()) if args.throw else Disc()
+    disc = MadeUp() if args.angles else Replay(args.throw.resolve()) if args.throw else Disc()
     if args.drive is None or not (args.drive / "code.py").exists():
         sys.exit("No packaged firmware found. Run firmware/package_wifi.py first.")
     os.chdir(args.drive)                # the firmware opens www/... beside itself
-    sys.modules.update(stand_ins(disc, (args.host, args.port), Bus(args.gauge, args.battery), Signal(args.rssi, args.walk)))
+    sys.modules.update(stand_ins(disc, (args.host, args.port), Bus(args.gauge, args.battery, disc),
+                                 Signal(args.rssi, args.walk), args.slow_bus))
     print("Simulated pod%s. Open http://localhost:%d/?link=wifi  (Ctrl-C stops it)" % (
-        ", playing back %s" % args.throw.name if args.throw else "", args.port), flush=True)
+        ", throwing a made-up throw with known angles" if args.angles
+        else ", playing back %s" % args.throw.name if args.throw else "", args.port), flush=True)
     try:
         runpy.run_path("code.py", run_name="__main__")
     except KeyboardInterrupt:

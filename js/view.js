@@ -292,8 +292,9 @@ function sided(degrees, positive, negative, neither) {
 /** The angles block on the throw page: { title, items: [{ name, value, small }],
  *  notes, reason }, or null for a throw that came with no fast recording.
  *  result: what attitude.js's releaseAngles made of the throw's fast recording.
- *  error: why the fast recording did not arrive, when it was asked for. */
-export function angleStats({ result, error = null }) {
+ *  error: why the fast recording did not arrive, when it was asked for.
+ *  meta: what a real pod said about its fast recording (fast-wire.js), if it is one. */
+export function angleStats({ result, error = null, meta = null }) {
   const title = "Angles at release (test)";
   if (!result) {
     if (!error) return null;
@@ -308,7 +309,17 @@ export function angleStats({ result, error = null }) {
     notes.push(`The throw came ${(result.sinceStillMs / 1000).toFixed(1)} s after the disc was last held still. `
       + "Past about five seconds the angles drift by more than a degree.");
   }
+  const lost = meta ? meta.imuLost + meta.highLost : 0;
+  if (lost || meta?.restarted) {
+    notes.push("The pod lost readings during this fast recording"
+      + (lost ? ` (a sensor's memory overflowed ${lost === 1 ? "once" : `${lost} times`})` : "")
+      + ", so these angles may be off.");
+  }
   notes.push("Test build. These come from the fast recording, and have been checked on made-up throws only, not against video.");
+  if (meta) {
+    notes.push(`Fast recording: ${meta.lengthS.toFixed(1)} s, the IMU at ${whole(meta.imuHz)} readings a second and the high-g `
+      + `sensor at ${whole(meta.highHz)}${meta.quickBus ? "" : ", on the slower sensor bus"}.`);
+  }
   return {
     title,
     items: [

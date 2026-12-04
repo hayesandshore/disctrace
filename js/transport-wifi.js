@@ -6,6 +6,7 @@
 
 import { decodePeek } from "./live.js";
 import { parseVitals } from "./find.js";
+import { parseFast } from "./fast-wire.js";
 
 const THIS_COMPUTER = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -186,6 +187,34 @@ export class WifiTransport {
       return parseVitals(await response.text());
     } catch (error) {
       if (request.ended === "silent") throw new Error(`no answer for ${ms / 1000} seconds.`, { cause: error });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      this.inFlight.delete(request);
+    }
+  }
+
+  /** Fetches the fast recording of the capture the pod holds (firmware 2.5),
+   *  and resolves with it as the angle maths reads it: { imu, high, meta }.
+   *  Asked once the capture has been downloaded, while the pod is doing
+   *  nothing else. It has its own lane like a peek, and a failure leaves the
+   *  link as it is: the throw itself is already safe. */
+  async fast(ms = 20000) {
+    const controller = new AbortController();
+    const request = { controller, ended: null };
+    this.inFlight.add(request);         // so that disconnect() ends it
+    const timer = setTimeout(() => {
+      request.ended = "silent";
+      controller.abort();
+    }, ms);
+    try {
+      const response = await this.fetch(new URL("api/fast", this.base),
+        { method: "GET", cache: "no-store", signal: controller.signal });
+      if (response.status === 404) throw new Error("The pod holds no fast recording.");
+      if (!response.ok) throw new Error(`The pod answered the request for the fast recording with error ${response.status}.`);
+      return parseFast(await response.arrayBuffer());
+    } catch (error) {
+      if (request.ended === "silent") throw new Error(`The fast recording did not arrive in ${ms / 1000} seconds.`, { cause: error });
       throw error;
     } finally {
       clearTimeout(timer);

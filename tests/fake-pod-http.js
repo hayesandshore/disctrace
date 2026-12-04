@@ -1,6 +1,6 @@
 // A stand-in for a DGT-1 on Wi-Fi, for testing transport-wifi.js in Node. Its
 // fetch() answers /api/hello and /api/cmd the way firmware 2.0.0 does, and
-// /api/peek the way firmware 2.2.0 does and /api/vitals the way 2.3.0 does, with
+// /api/peek the way firmware 2.2.0 does, /api/vitals the way 2.3.0 does and /api/fast the way 2.5.0 does, with
 // real Response objects, and can fail the ways a pod on Wi-Fi can. Errors use
 // the names and messages Chrome uses, because the page shows them.
 
@@ -18,6 +18,8 @@ export class FakeWifiPod {
     this.commandDelayMs = null; // how long a command takes, when that differs from delayMs
     this.vitalsStatus = 200;    // 404 is what a pod older than firmware 2.3 answers
     this.vitalsText = "VITALS bat_v=3.92 bat_pct=71.4 rssi=-58\r\n";
+    this.fastStatus = 404;      // what a pod answers that holds no fast recording, or is older than firmware 2.5
+    this.fastBytes = new TextEncoder().encode("The pod holds no fast recording.\r\n");
     this.delayMs = 0;           // how long the pod takes to answer, as when it is recording
     this.pieceBytes = null;     // send each reply in pieces of this many bytes
     this.stallAfter = null;     // the reply stops after this many pieces and never ends
@@ -54,6 +56,7 @@ export class FakeWifiPod {
       const command = method === "POST" && url.pathname.endsWith("/api/cmd");
       const peek = method === "GET" && url.pathname.endsWith("/api/peek");
       const vitals = method === "GET" && url.pathname.endsWith("/api/vitals");
+      const fast = method === "GET" && url.pathname.endsWith("/api/fast");
       return setTimeout(() => {
         if (closed) return;
         let text = vitals ? this.vitalsText : this.hello;
@@ -62,7 +65,7 @@ export class FakeWifiPod {
           this.commands.push(...lines);
           text = lines.map((line) => this.reply(line)).join("");
         }
-        const bytes = peek ? this.peekBytes : new TextEncoder().encode(text);
+        const bytes = peek ? this.peekBytes : fast ? this.fastBytes : new TextEncoder().encode(text);
         const size = this.pieceBytes ?? Math.max(bytes.length, 1);
         const pieces = [];
         for (let at = 0; at < bytes.length; at += size) pieces.push(bytes.subarray(at, at + size));
@@ -90,7 +93,7 @@ export class FakeWifiPod {
             return undefined;
           },
         }, { highWaterMark: 0 });
-        resolve(new Response(stream, { status: command ? this.commandStatus : peek ? this.peekStatus : vitals ? this.vitalsStatus : this.helloStatus }));
+        resolve(new Response(stream, { status: command ? this.commandStatus : peek ? this.peekStatus : vitals ? this.vitalsStatus : fast ? this.fastStatus : this.helloStatus }));
       }, command && this.commandDelayMs !== null ? this.commandDelayMs : this.delayMs);
     });
   }
