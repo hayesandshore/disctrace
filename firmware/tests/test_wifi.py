@@ -640,7 +640,7 @@ def gauge_reads_between(world, start, end):
 
 
 def test_hello_says_the_pod_can_report_vitals():
-    assert run(1.0, http=[get("/api/hello")]).response("/api/hello")["body"].endswith(b" live=1 vitals=1\r\n")
+    assert run(1.0, http=[get("/api/hello")]).response("/api/hello")["body"].rstrip().decode().split(" live=1 ")[1].split()[0] == "vitals=1"
 
 
 def test_vitals_give_the_battery_in_volts_and_percent():

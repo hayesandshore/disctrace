@@ -76,7 +76,7 @@ export function classify(line) {
         pre: Number(kv.pre), cols: Number(kv.cols),
         live: kv.live === "1",   // firmware 2.2: can send the rows so far while it records
         vitals: kv.vitals === "1",   // firmware 2.3: can report its battery and how strongly it hears the phone
-        fast: kv.fast === "1",   // can keep the fast recording that the angle maths needs (no firmware does yet)
+        fast: kv.fast === "1",   // firmware 2.5: can keep the fast recording that the angle maths needs
       },
     };
   }

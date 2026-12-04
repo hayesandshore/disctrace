@@ -6,14 +6,16 @@
     python3 tests/run_tests.py firmware_2.2.0/code.py
     python3 tests/run_tests.py firmware_2.3.0/code.py
     python3 tests/run_tests.py firmware_2.4.0/code.py
+    python3 tests/run_tests.py firmware_2.5.0/code.py
 
 Tests that do not apply to the file under test are reported as "not
 applicable": features only firmware 1.1 has, when the file is a 1.0 firmware
 or the Wi-Fi firmware (which keeps the 1.0 capture); what only a Bluetooth
 link does, when the file is the Wi-Fi firmware; the Wi-Fi tests, when the
 file is a Bluetooth firmware; the live tests, when the file is a Wi-Fi
-firmware older than 2.2; the vitals tests, when it is older than 2.3; and the
-tests of the trigger that needs lasting spin, when it is older than 2.4.
+firmware older than 2.2; the vitals tests, when it is older than 2.3; the
+tests of the trigger that needs lasting spin, when it is older than 2.4; and
+the tests of the fast recording, when it is older than 2.5.
 """
 import importlib
 import os
@@ -23,6 +25,7 @@ import traceback
 MODULES = ("test_firmware", "test_fixtures", "test_hardening")
 WIFI_MODULE = "test_wifi"
 TRIGGER_MODULE = "test_trigger"     # a recording starts on spin that lasts: firmware 2.4 and later
+FAST_MODULE = "test_fast"           # a fast recording of the throw, for its angles: firmware 2.5 and later
 # What only a Bluetooth link does: advertising, 20-byte packets, commands split
 # across writes, and lines pushed without being asked. Over Wi-Fi nothing is
 # pushed: a waiting line is the answer to the next STATUS. test_wifi.py has the
@@ -142,8 +145,10 @@ def main(firmware):
     is_live = "/api/peek" in source        # answers with the rows so far while recording
     has_vitals = "/api/vitals" in source   # reports battery level and signal strength
     needs_spin = "TRIGGER_HOLD_NS" in source   # one knock no longer starts a recording
+    has_fast = "/api/fast" in source       # keeps a fast recording of the throw
     passed, skipped, failed = [], [], []
-    for module_name in MODULES + ((WIFI_MODULE,) if is_wifi else ()) + ((TRIGGER_MODULE,) if needs_spin else ()):
+    for module_name in (MODULES + ((WIFI_MODULE,) if is_wifi else ()) + ((TRIGGER_MODULE,) if needs_spin else ())
+                        + ((FAST_MODULE,) if has_fast else ())):
         module = importlib.import_module(module_name)
         for name in sorted(vars(module)):
             test = getattr(module, name)

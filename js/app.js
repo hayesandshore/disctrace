@@ -918,7 +918,7 @@ function renderTools() {
   const select = el("select", { id: "sim-firmware", onchange: (event) => {
     ui.simFirmware = event.target.value;
   } },
-  el("option", { value: "2.5", text: "2.5, not written yet: adds angles" }),
+  el("option", { value: "2.5", text: "2.5, Wi-Fi: adds angles" }),
   el("option", { value: "2.3", text: "2.3, Wi-Fi: live, battery, finder" }),
   el("option", { value: "1.1", text: "1.1" }),
   el("option", { value: "1.0-drive", text: "1.0, Drive copy" }),
@@ -1178,7 +1178,7 @@ function renderThrow() {
         reading = { ok: false, reason: "unreadable" };
       }
     }
-    const view = angleStats({ result: reading, error: record.fastError ?? null });
+    const view = angleStats({ result: reading, error: record.fastError ?? null, meta: record.fast?.meta ?? null });
     anglesBlock = el("section", { class: "angles", id: "angles" },
       el("h3", { class: "angles-title", text: view.title }),
       view.items.length

@@ -156,9 +156,9 @@ export class SimPod {
    *  the unsaved warning; "2.2" for the Wi-Fi firmware with live rows (the
    *  1.0 capture, INFO and BENCH, the unsaved warning, nothing pushed: a
    *  waiting line is the answer to the next STATUS; ARM LIVE and peek());
-   *  "2.3" for the same with vitals(): battery and signal strength; or "2.5",
-   *  which no pod runs yet, for the same with ARM FAST and fast(): the fast
-   *  recording that the angle maths needs.
+   *  "2.3" for the same with vitals(): battery and signal strength; or "2.5"
+   *  for the same with ARM FAST and fast(): the fast recording that the
+   *  angle maths needs.
    *  speed: how many times faster than real time it runs. */
   constructor({ firmware = "1.1", speed = 1, trueRadiusMm = 31 } = {}) {
     this.kind = "sim";
@@ -373,8 +373,8 @@ export class SimPod {
 
   /** The fast recording of the capture the pod holds: { imu, high }, each a
    *  set of equal-length lists, with times in ms, turning in rad/s and
-   *  acceleration in g. Only after a capture armed with FAST. How a real pod
-   *  will hand this over is not decided: this is the page's side of it. */
+   *  acceleration in g. Only after a capture armed with FAST. A real pod on
+   *  firmware 2.5 hands the same thing over through its link's fast(). */
   async fast() {
     if (!this.connected) throw new Error("Not connected.");
     if (!this.hasFast) throw new Error("This pod's firmware cannot make a fast recording.");

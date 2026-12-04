@@ -2,7 +2,7 @@
 
 A web page for the DGT-1 disc pod. It connects over Bluetooth, Wi-Fi or a USB cable, arms the pod, downloads the capture after a throw, saves it on the device, and shows spin and acceleration charts. Over Bluetooth it works with firmware 1.0 (both the handoff ZIP version and the Drive version) and firmware 1.1. Over Wi-Fi and USB it works with firmware 2.1.0, which serves this page from the pod itself, and with firmware 2.2.0, which adds numbers on the page while the disc is still in the air.
 
-**Status.** The links were tested against a simulated pod: the Bluetooth and USB code against stand-ins for the browser's Bluetooth and serial APIs, and the Wi-Fi code against the Wi-Fi firmware running on a computer. The throw numbers (spin, type, distance) are tested against 14 real captures from the pod, from the field tests of 27 and 29 Nov 2026. Live numbers were tested by playing five of those captures through firmware 2.2.0 on a computer, and the 2.4.0 trigger by playing all 14 through that firmware. Firmware 2.2.0, 2.3.0 and 2.4.0 have not run on the board.
+**Status.** The links were tested against a simulated pod: the Bluetooth and USB code against stand-ins for the browser's Bluetooth and serial APIs, and the Wi-Fi code against the Wi-Fi firmware running on a computer. The throw numbers (spin, type, distance) are tested against 14 real captures from the pod, from the field tests of 27 and 29 Nov 2026. Live numbers were tested by playing five of those captures through firmware 2.2.0 on a computer, and the 2.4.0 trigger by playing all 14 through that firmware. The fast recording of firmware 2.5.0 was tested by having that firmware record made-up throws with known angles in its simulator, and reading them back with the page's own code. Firmware 2.4.0 and 2.5.0 have not run on the board.
 
 ## What you need
 
@@ -16,7 +16,7 @@ In a terminal, from this folder:
 
     python3 -m http.server 8000
 
-On Windows use `py -m http.server 8000`. Then open <http://localhost:8000> in Chrome. Press **Use simulated pod** to try every screen without the disc. The simulated pod stands in for a Wi-Fi firmware 2.5, which is not written yet: 2.3 plus the fast recording that angles need. Another can be picked under **Pod tools**.
+On Windows use `py -m http.server 8000`. Then open <http://localhost:8000> in Chrome. Press **Use simulated pod** to try every screen without the disc. The simulated pod stands in for the Wi-Fi firmware 2.5: live numbers, battery, finder and the fast recording that angles need. Another can be picked under **Pod tools**.
 
 ## Put it online
 
@@ -100,19 +100,21 @@ What was checked, and what was not:
 
 **Use simulated pod** has the battery line and the finder, with a **Simulated distance to the disc** slider in Pod tools.
 
-## Angles: hyzer, nose and launch (a test, simulated pod only)
+## Angles: hyzer, nose and launch (a test)
 
-No pod can do this yet. The angle maths needs a fast recording that reaches back to a moment when the disc was held still, and no firmware makes one. The page's side is built so it can be tried, and so the firmware has something to plug into.
+The angle maths needs a fast recording that reaches back to a moment when the disc was held still. Firmware 2.5.0 makes one, over Wi-Fi. It has not run on the board, so on a real pod all of this is untried. See "Angles: the fast recording" in `firmware/WIFI.md`.
 
-- **The switch.** "Angles: hyzer, nose and launch (test)" sits under the live switch, off by default. It only shows for a pod whose `INFO` ends in `fast=1`, which today is the simulated pod on its 2.5 setting.
+- **The switch.** "Angles: hyzer, nose and launch (test)" sits under the live switch, off by default. It only shows for a pod whose `INFO` ends in `fast=1`: firmware 2.5.0 over Wi-Fi, or the simulated pod.
 - **Arming.** With the switch on, Arm sends `ARM FAST` (`ARM LIVE FAST` with live numbers on too). The panel then says to hold the disc still for a moment and throw within about five seconds.
 - **After the throw.** The page downloads the capture as usual, then asks the pod for the fast recording and saves it with the throw. If that fails the throw is still saved, and the throw page says why there are no angles.
-- **On the throw page.** "Angles at release (test)": hyzer, nose and launch angle and a measured speed. They are worked out from the saved fast recording each time the throw opens, so a change to the maths or to the sensor distance shows on old throws too. A missing number gets a plain reason: no still moment, no throw, or a recording that ended too soon.
+- **On the throw page.** "Angles at release (test)": hyzer, nose and launch angle and a measured speed. They are worked out from the saved fast recording each time the throw opens, so a change to the maths or to the sensor distance shows on old throws too. A missing number gets a plain reason: no still moment, no throw, or a recording that ended too soon. A real pod's recording also says how long it is, the rates the two sensors really ran at, and whether the pod lost any readings.
 - **The simulated pod** throws four made-up throws in turn (12° hyzer, flat, 8° anhyzer, 20° hyzer, each with its own nose and launch angle), with the real sensors' faults switched on. After each, the diagnostics console says what the throw was made with. The page's numbers have read within a degree of that.
 
-What this does not show: how accurate a real pod will be. The simulated throw has no real hand or release in it. Slow-motion video of real throws is the only check, and nothing about angles goes on disctrace.ca until that exists.
+Checked off the board: firmware 2.5.0 recorded three made-up throws with known angles in its simulator, and the page read them back within 0.9° and 0.4 m/s (`tests/fixtures/fw25-fast/`, made by `firmware/tests/replay_fast.py`). The same firmware file, run on a computer in real time with this page in Chrome, showed 12.1° hyzer, 2.0° nose down and 7.7° upward for a throw made with 12°, 2° and 8°.
 
-Not built: fast recording in the firmware, the Wi-Fi link's way of fetching it, a calibration step for the sensors' offsets, and an export of the fast recording (it is saved in the browser only, and is not in the exported CSV).
+What this does not show: how accurate a real pod will be, or whether the real sensor chips behave as the firmware expects. The made-up throw has no real hand or release in it. Slow-motion video of real throws is the only check, and nothing about angles goes on disctrace.ca until that exists.
+
+Not built: a calibration step for the sensors' offsets, an export of the fast recording (it is saved in the browser only, and is not in the exported CSV), and fast recording over USB or Bluetooth.
 
 ## The spin estimate
 
@@ -154,6 +156,7 @@ A recording that ends before the landing shows "At least" and "Over". A recordin
 | `js/live.js` | Live numbers: reads the rows a 2.2.0 pod sends while it records, joins them, keeps asking. |
 | `js/attitude.js`, `js/rotation.js` | The angle maths: hyzer, nose and launch angle and speed at release, from a fast recording. |
 | `js/fast-sim.js` | Made-up throws with known angles, as the two sensors would record them. The maths is tested against them and the simulated pod uses them. |
+| `js/fast-wire.js` | Reads the fast recording as firmware 2.5.0 sends it, and puts both sensors' readings on the pod's clock. |
 | `js/find.js` | Battery and finder: reads the vitals a 2.3.0 pod reports, turns signal strength into closeness, keeps asking. |
 | `js/transport-serial.js` | USB link to the same firmware, through the browser's Web Serial API. |
 | `js/transport-sim.js` | The simulated pod. |
@@ -162,7 +165,7 @@ A recording that ends before the landing shows "At least" and "Over". A recordin
 | `js/view.js` | Which message and buttons the pod panel shows in each state, and the wording of the flight numbers. |
 | `js/diagnostics.js` | The diagnostics console's checks and wording. |
 | `js/chart.js`, `js/store.js`, `js/app.js` | Charts, saved throws (IndexedDB), page wiring. |
-| `tests/` | Tests for the logic above. Run `npm test` (needs Node 22 or later, nothing to install). `tests/fixtures/field-2026-11-27/` and `field-2026-11-29/` hold 14 real captures from the pod. `fw24-replay/` holds four of those throws as firmware 2.4.0 records them, made by `firmware/tests/replay_field.py`. |
-| `firmware/` | The pod's CircuitPython firmware (1.0.2 and 1.1.2 for Bluetooth, 2.1.0 for Wi-Fi and USB, 2.2.0 for the same with live numbers, 2.3.0 adding battery level and the finder, 2.4.0 with a trigger that needs spin instead of one knock), its simulator tests and install notes. Start with `firmware/CHANGES.md`, or `firmware/WIFI.md` for Wi-Fi. |
+| `tests/` | Tests for the logic above. Run `npm test` (needs Node 22 or later, nothing to install). `tests/fixtures/field-2026-11-27/` and `field-2026-11-29/` hold 14 real captures from the pod. `fw24-replay/` holds four of those throws as firmware 2.4.0 records them, made by `firmware/tests/replay_field.py`. `fw25-fast/` holds three made-up throws as firmware 2.5.0's fast recording, with their true angles, made by `firmware/tests/replay_fast.py`. |
+| `firmware/` | The pod's CircuitPython firmware (1.0.2 and 1.1.2 for Bluetooth, 2.1.0 for Wi-Fi and USB, 2.2.0 for the same with live numbers, 2.3.0 adding battery level and the finder, 2.4.0 with a trigger that needs spin instead of one knock, 2.5.0 adding the fast recording for angles), its simulator tests and install notes. Start with `firmware/CHANGES.md`, or `firmware/WIFI.md` for Wi-Fi. |
 
 `protocol.js`, `client.js`, `live.js`, `find.js`, `metrics.js`, `flight.js` and `view.js` use no browser features, so a native iPhone app could reuse their rules.

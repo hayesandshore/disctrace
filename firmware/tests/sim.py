@@ -12,6 +12,7 @@ both. The Wi-Fi stand-ins offer only what CircuitPython 10.3.2 offers.
 import contextlib
 import errno
 import io
+import math
 import pkgutil  # noqa: F401 - runpy loads it late; load it now, while `os` is still the real one
 import runpy
 import sys
@@ -39,6 +40,140 @@ START_ERRORS = {
 }
 
 
+# One count of each sensor's raw reading, as the fast recording carries them.
+GYRO_LSB = math.radians(0.070)      # rad/s, LSM6DS3TR-C at 2000 dps
+IMU_G_LSB = 0.000488                # g, LSM6DS3TR-C at +/-16 g
+HIGH_G_LSB = 0.049                  # g, ADXL375
+
+
+def _counts(values, lsb):
+    """Three readings as the chip's signed 16-bit counts, least significant byte first."""
+    out = bytearray()
+    for value in values:
+        count = max(-32768, min(32767, round(value / lsb)))
+        out += (count & 0xFFFF).to_bytes(2, "little")
+    return bytes(out)
+
+
+class ImuChip:
+    """The LSM6DS3TR-C's own registers, as far as a fast recording uses them:
+    its data rates and ranges, and its FIFO in continuous mode holding the
+    gyro and the accelerometer, six 16-bit words a sample."""
+    RATES = {1: 12.5, 2: 26, 3: 52, 4: 104, 5: 208, 6: 416, 7: 833}
+    DEPTH = 341                     # samples: 4 kB of 12-byte sets
+
+    def __init__(self, world):
+        self.world = world
+        self.reset()
+
+    def reset(self):
+        self.regs = {0x10: 0x48, 0x11: 0x4C, 0x08: 0x00, 0x0A: 0x00}   # as the driver leaves them
+        self.running = False
+        self.overran = False
+
+    def write(self, register, value):
+        self.regs[register] = value
+        if register == 0x0A:
+            rate = self.RATES.get((value >> 3) & 0x0F)
+            self.running = (value & 0x07) == 6 and rate is not None
+            if self.running:
+                assert self.regs[0x08] == 0x09, "FIFO_CTRL3 must put the gyro and the accelerometer in, undecimated"
+                assert (self.regs[0x10] >> 4) == (self.regs[0x11] >> 4) == (value >> 3) & 0x0F, \
+                    "the gyro, the accelerometer and the FIFO must run at one rate"
+                assert self.regs[0x10] & 0x0C == 0x04 and self.regs[0x11] & 0x0C == 0x0C, "ranges: 16 g and 2000 dps"
+                self.period = 1e9 / (rate * (1 + self.world.imu_rate_error))
+                self.began = self.world.now
+                self.words_read = 0
+                self.overran = False
+
+    def produced(self):
+        return int((self.world.now - self.began) // self.period)
+
+    def waiting_words(self):
+        if not self.running:
+            return 0
+        waiting = self.produced() * 6 - self.words_read
+        if waiting > self.DEPTH * 6:
+            # Full: the oldest samples have been written over.
+            self.words_read = (self.produced() - self.DEPTH) * 6
+            self.overran = True
+            waiting = self.DEPTH * 6
+        return waiting
+
+    def read(self, register, count):
+        if register in (0x10, 0x11):
+            return bytes(self.regs[register + i] for i in range(count))
+        if register == 0x3A:
+            waiting = self.waiting_words()
+            pattern = self.words_read % 6
+            status = bytes((waiting & 0xFF, ((waiting >> 8) & 0x07) | (0x40 if self.overran else 0)
+                            | (0x10 if waiting == 0 else 0), pattern, 0))
+            self.overran = False
+            return status[:count]
+        if register == 0x3E:
+            assert count % 2 == 0, "the FIFO is read in whole words"
+            assert count // 2 <= self.waiting_words(), "read more words than the FIFO holds"
+            out = bytearray()
+            while len(out) < count:
+                index, word = divmod(self.words_read, 6)
+                at = (self.began + (index + 1) * self.period) / 1e9
+                both = _counts(self.world.gyro(at), GYRO_LSB) + _counts(
+                    [value / G for value in self.world.imu_accel(at)], IMU_G_LSB)
+                out += both[2 * word:2 * word + 2]
+                self.words_read += 1
+            return bytes(out)
+        raise AssertionError("the firmware read IMU register 0x%02x, which the simulator does not have" % register)
+
+
+class AdxlChip:
+    """The ADXL375's own registers, as far as a fast recording uses them: its
+    data rate, and its 32-sample FIFO in stream mode. Reading the data
+    registers takes the oldest sample out of the FIFO."""
+    RATES = {0x0A: 100, 0x0B: 200, 0x0C: 400, 0x0D: 800}
+    DEPTH = 32
+
+    def __init__(self, world):
+        self.world = world
+        self.reset()
+
+    def reset(self):
+        self.regs = {0x2C: 0x0A, 0x38: 0x00}
+        self.running = False
+
+    def write(self, register, value):
+        self.regs[register] = value
+        if register == 0x38:
+            self.running = (value >> 6) == 2
+            if self.running:
+                self.period = 1e9 / (self.RATES[self.regs[0x2C] & 0x0F] * (1 + self.world.adxl_rate_error))
+                self.began = self.world.now
+                self.taken = 0
+
+    def waiting(self):
+        if not self.running:
+            return 0
+        produced = int((self.world.now - self.began) // self.period)
+        if produced - self.taken > self.DEPTH:
+            self.taken = produced - self.DEPTH
+        return produced - self.taken
+
+    def read(self, register, count):
+        if register == 0x2C:
+            return bytes((self.regs[0x2C],))
+        if register == 0x39:
+            return bytes((self.waiting(),))
+        if register == 0x32:
+            assert count == 6, "all six data bytes are read at once"
+            if self.running:
+                assert self.waiting() > 0, "read a sample out of an empty FIFO"
+                at = (self.began + (self.taken + 1) * self.period) / 1e9
+                self.taken += 1
+            else:
+                at = self.world.t
+            return _counts([value / G for value in self.world.high_g(at)], HIGH_G_LSB)
+        raise AssertionError("the firmware read ADXL375 register 0x%02x, which the simulator does not have" % register)
+
+
 class World:
     def __init__(self, end_s, commands=(), high_g=None, gyro=None, imu_accel=None,
                  connected=None, sensor_fail=None, jumps=(),
@@ -51,7 +186,9 @@ class World:
                  response_cut=None, net_cost_ns=50_000,
                  usb=(), usb_console=True, usb_stall=None, usb_error=None,
                  gauge="max17048", battery=(3.92, 71.4), gauge_error=None,
-                 stations=(("192.168.4.2", -58),), station_list=True):
+                 stations=(("192.168.4.2", -58),), station_list=True,
+                 imu_rate_error=0.015, adxl_rate_error=-0.008, busio_fail=None, fast_bus_dead=False,
+                 i2c_overhead_ns=150_000):
         self.now = 0
         self.end_ns = int(end_s * 1e9)
         self.pending = sorted(commands)                 # [(seconds, bytes)] from the phone
@@ -128,6 +265,18 @@ class World:
         self.usb_stall = usb_stall or never             # the computer has stopped reading
         self.usb_error = usb_error or never             # the USB stack raises something nobody expected
         self.usb_writes = []                            # [(ns, bytes)] the pod wrote on USB
+        # The sensors' own registers and FIFOs, which a fast recording reads
+        # directly. Each chip's clock is a little off, as real ones are.
+        self.imu_rate_error = imu_rate_error            # the IMU runs this much faster than it says
+        self.adxl_rate_error = adxl_rate_error
+        self.busio_fail = busio_fail                    # exception that opening a 400 kHz bus raises
+        self.fast_bus_dead = fast_bus_dead              # the sensors do not answer on a 400 kHz bus
+        self.i2c_overhead_ns = i2c_overhead_ns          # what one transfer costs before its first byte
+        self.bus_hz = None                              # the speed of the bus the sensors were last started on
+        self.buses_opened = []                          # every bus the firmware opened, by speed
+        self.i2c_writes = []                            # [(seconds, address, register, value)] to the sensors
+        self.imu_chip = ImuChip(self)
+        self.adxl_chip = AdxlChip(self)
 
     @property
     def t(self):
@@ -349,7 +498,31 @@ def _stand_ins(world):
 
     class Bus:
         """The I2C bus, as far as the firmware uses it directly: the battery
-        gauge. The sensors' drivers are stood in for whole, below."""
+        gauge, and the sensors' own registers for a fast recording. The
+        sensors' drivers are stood in for whole, below."""
+
+        def __init__(self, frequency=100_000):
+            self.frequency = frequency
+            self.closed = False
+
+        def deinit(self):
+            self.closed = True
+
+        def _sensor(self, address, sent, received):
+            """The chip at this address, after charging the time the transfer takes."""
+            assert world.bus_locked, "a transfer without the lock raises on the board"
+            assert not self.closed, "a transfer on a bus that was closed"
+            world.advance(world.i2c_overhead_ns + (sent + received + 2) * 9e9 / self.frequency)
+            if world.sensor_fail(world.t):
+                raise OSError(5, "Input/output error")
+            return world.imu_chip if address == 0x6A else world.adxl_chip
+
+        def writeto(self, address, buffer):
+            data = bytes(buffer)
+            assert address in (0x6A, 0x53) and len(data) == 2, "only one sensor register is written at a time"
+            chip = self._sensor(address, 2, 0)
+            world.i2c_writes.append((world.t, address, data[0], data[1]))
+            chip.write(data[0], data[1])
 
         def try_lock(self):
             if world.bus_locked:
@@ -372,7 +545,12 @@ def _stand_ins(world):
                 found.append(0x0B)
             return sorted(found)
 
-        def writeto_then_readfrom(self, address, out, into):
+        def writeto_then_readfrom(self, address, out, into, *, in_start=0, in_end=None):
+            if address in (0x6A, 0x53):
+                in_end = len(into) if in_end is None else in_end
+                chip = self._sensor(address, 1, in_end - in_start)
+                into[in_start:in_end] = chip.read(bytes(out)[0], in_end - in_start)
+                return
             assert world.bus_locked, "a transfer without the lock raises on the board"
             world.advance(400_000)
             if address != 0x36 or world.gauge != "max17048":
@@ -389,15 +567,39 @@ def _stand_ins(world):
 
     def stemma_i2c():
         world.start("bus")
+        if not world.buses_opened or world.buses_opened[-1] != 100_000:
+            world.buses_opened.append(100_000)
         return bus
 
     board.STEMMA_I2C = stemma_i2c
+    board.SCL, board.SDA = "SCL", "SDA"
+
+    # A bus the firmware opens itself, to run it faster than the board's own.
+    busio = types.ModuleType("busio")
+
+    def open_i2c(scl, sda, *, frequency=100_000):
+        assert (scl, sda) == ("SCL", "SDA"), "the sensors are on the board's SCL and SDA"
+        if world.busio_fail is not None:
+            raise world.busio_fail
+        world.start("bus")
+        world.buses_opened.append(frequency)
+        return Bus(frequency)
+
+    busio.I2C = open_i2c
+
+    def started_on(part, i2c):
+        """A driver starting its sensor on this bus."""
+        world.start(part)
+        if world.fast_bus_dead and i2c.frequency > 100_000:
+            raise START_ERRORS[part]
+        world.bus_hz = i2c.frequency
+        (world.adxl_chip if part == "adxl" else world.imu_chip).reset()
 
     adxl = types.ModuleType("adafruit_adxl37x")
 
     class ADXL375:
         def __init__(self, i2c):
-            world.start("adxl")
+            started_on("adxl", i2c)
 
         @property
         def acceleration(self):
@@ -423,7 +625,7 @@ def _stand_ins(world):
 
     class LSM6DS3TRC:
         def __init__(self, i2c):
-            world.start("imu")
+            started_on("imu", i2c)
             GyroRange.RANGE_250_DPS, GyroRange.RANGE_2000_DPS = 0, 3
             AccelRange.RANGE_2G, AccelRange.RANGE_16G = 0, 1
             AccelRange.RANGE_4G, AccelRange.RANGE_8G = 2, 3
@@ -707,6 +909,7 @@ def _stand_ins(world):
         "supervisor": supervisor,
         "time": time_mod,
         "board": board,
+        "busio": busio,
         "adafruit_adxl37x": adxl,
         "adafruit_lsm6ds": lsm,
         "adafruit_lsm6ds.lsm6ds3trc": lsm3,
